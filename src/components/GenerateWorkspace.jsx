@@ -8297,6 +8297,225 @@ function GenerateWorkspace({ onOpenWorkflowSetup = null }) {
     validateDependenciesForQueue,
   ])
 
+  const handleQueueShortFilmCharacterImage = useCallback(async (payload = {}) => {
+    const {
+      character = null,
+      title = 'Short Film',
+      workflowId = 'z-image-turbo',
+      kind = 'standard',
+      prompt = '',
+    } = payload || {}
+
+    if (!character) {
+      const message = 'No character metadata provided for generation.'
+      setFormError(message)
+      return { success: false, error: message }
+    }
+
+    if (!isConnected) {
+      const message = 'ComfyUI is not connected yet.'
+      setFormError(message)
+      return { success: false, error: message }
+    }
+
+    const depsOk = await validateDependenciesForQueue([workflowId], 'character portrait')
+    if (!depsOk) {
+      return { success: false, error: 'Character portrait generation blocked by missing workflow requirements.' }
+    }
+
+    const titleToken = slugifyNameToken(title, { fallback: 'short_film', maxLength: 16 })
+    const charToken = slugifyNameToken(character.name || 'char', { fallback: 'char', maxLength: 16 })
+
+    let job = null
+    const basePayload = {
+      category: 'image',
+      workflowId,
+      workflowLabel: `Short Film Character (${character.name})`,
+      needsImage: false,
+      prompt,
+      seed: Number(seed) + Math.floor(Math.random() * 1000000),
+      resolution: { width: 1024, height: 1024 },
+      directorLabel: `${titleToken}_char_${charToken}`,
+      shortFilm: {
+        kind: 'character-reference',
+        title,
+        characterId: character.id,
+        characterSlug: character.slug,
+        characterName: character.name,
+        workflow: workflowId,
+      },
+    }
+
+    if (kind === 'template') {
+      const { getImportedWorkflowEntry } = await import('../config/importedWorkflowRegistry')
+      const entry = getImportedWorkflowEntry(workflowId)
+      if (!entry) throw new Error('Could not find the selected template.')
+      job = createQueuedJob({
+        ...basePayload,
+        workflowLabel: `Short Film Character (${entry.manifest?.name || entry.templateName})`,
+        importedTemplate: {
+          workflowId: entry.workflowId,
+          templateName: entry.templateName,
+          bindings: entry.bindings,
+        },
+      })
+    } else if (kind === 'custom') {
+      const { convertCustomLibraryWorkflowToApi } = await import('../services/customWorkflowLibrary')
+      const { detectImportedWorkflowBindings } = await import('../services/importedWorkflowBindings')
+      const converted = await convertCustomLibraryWorkflowToApi(workflowId)
+      if (!converted?.success) throw new Error(converted?.error || 'Could not load custom workflow.')
+      const bindingsResult = detectImportedWorkflowBindings(converted.apiWorkflow, null)
+      job = createQueuedJob({
+        ...basePayload,
+        workflowLabel: `Short Film Character (${converted.title || 'Custom Workflow'})`,
+        importedTemplate: {
+          workflowId: `custom-lib-${workflowId}`,
+          templateName: converted.title,
+          bindings: bindingsResult.bindings,
+        },
+        customLibraryWorkflowJson: JSON.stringify(converted.apiWorkflow),
+      })
+    } else {
+      job = createQueuedJob(basePayload)
+    }
+
+    setGenerationQueue((prev) => [...prev, job])
+    addComfyLog('status', `Queued character portrait for ${character.name} using ${workflowId}`)
+    return { success: true, message: `Queued portrait generation job.` }
+  }, [isConnected, validateDependenciesForQueue, seed, createQueuedJob, addComfyLog])
+
+  const handleQueueShortFilmStorySuggest = useCallback(async (payload = {}) => {
+    const {
+      topic = '',
+      title = 'Short Film',
+    } = payload || {}
+
+    if (!isConnected) {
+      const message = 'ComfyUI is not connected yet.'
+      setFormError(message)
+      return { success: false, error: message }
+    }
+
+    const workflowId = 'google-gemini-flash-lite'
+    const depsOk = await validateDependenciesForQueue([workflowId], 'story outline suggest')
+    if (!depsOk) {
+      return { success: false, error: 'Story suggest blocked by missing workflow requirements.' }
+    }
+
+    const { buildShortFilmStorySuggestPrompt } = await import('../config/shortFilmConfig')
+    const prompt = buildShortFilmStorySuggestPrompt(topic)
+
+    const job = createQueuedJob({
+      category: 'text',
+      workflowId,
+      workflowLabel: 'Short Film Story Suggestion',
+      needsImage: false,
+      prompt,
+      seed: Number(seed) + Math.floor(Math.random() * 1000000),
+      shortFilm: {
+        kind: 'story-suggest',
+        title,
+        workflow: workflowId,
+      },
+    })
+
+    setGenerationQueue((prev) => [...prev, job])
+    addComfyLog('status', `Queued cloud story suggestion for topic: "${topic || 'any'}"`)
+    return { success: true, jobId: job.id, message: 'Queued cloud story suggestion job.' }
+  }, [isConnected, validateDependenciesForQueue, seed, createQueuedJob, addComfyLog])
+
+  const handleQueueShortFilmLocationImage = useCallback(async (payload = {}) => {
+    const {
+      location = null,
+      angleField = 'heroAssetId',
+      angleLabel = 'Hero',
+      title = 'Short Film',
+      workflowId = 'z-image-turbo',
+      kind = 'standard',
+      prompt = '',
+    } = payload || {}
+
+    if (!location) {
+      const message = 'No location metadata provided for generation.'
+      setFormError(message)
+      return { success: false, error: message }
+    }
+
+    if (!isConnected) {
+      const message = 'ComfyUI is not connected yet.'
+      setFormError(message)
+      return { success: false, error: message }
+    }
+
+    const depsOk = await validateDependenciesForQueue([workflowId], 'location reference')
+    if (!depsOk) {
+      return { success: false, error: 'Location reference generation blocked by missing requirements.' }
+    }
+
+    const titleToken = slugifyNameToken(title, { fallback: 'short_film', maxLength: 16 })
+    const locToken = slugifyNameToken(location.name || 'loc', { fallback: 'loc', maxLength: 16 })
+    const angleToken = String(angleLabel || 'hero').toLowerCase()
+
+    let job = null
+    const basePayload = {
+      category: 'image',
+      workflowId,
+      workflowLabel: `Short Film Location (${location.name} - ${angleLabel})`,
+      needsImage: false,
+      prompt,
+      seed: Number(seed) + Math.floor(Math.random() * 1000000),
+      resolution: { width: 1024, height: 1024 },
+      directorLabel: `${titleToken}_loc_${locToken}_${angleToken}`,
+      shortFilm: {
+        kind: 'location-reference',
+        title,
+        locationId: location.id,
+        locationSlug: location.slug,
+        locationName: location.name,
+        angleField,
+        angleLabel,
+        workflow: workflowId,
+      },
+    }
+
+    if (kind === 'template') {
+      const { getImportedWorkflowEntry } = await import('../config/importedWorkflowRegistry')
+      const entry = getImportedWorkflowEntry(workflowId)
+      if (!entry) throw new Error('Could not find the selected template.')
+      job = createQueuedJob({
+        ...basePayload,
+        workflowLabel: `Short Film Location (${entry.manifest?.name || entry.templateName})`,
+        importedTemplate: {
+          workflowId: entry.workflowId,
+          templateName: entry.templateName,
+          bindings: entry.bindings,
+        },
+      })
+    } else if (kind === 'custom') {
+      const { convertCustomLibraryWorkflowToApi } = await import('../services/customWorkflowLibrary')
+      const { detectImportedWorkflowBindings } = await import('../services/importedWorkflowBindings')
+      const converted = await convertCustomLibraryWorkflowToApi(workflowId)
+      if (!converted?.success) throw new Error(converted?.error || 'Could not load custom workflow.')
+      const bindingsResult = detectImportedWorkflowBindings(converted.apiWorkflow, null)
+      job = createQueuedJob({
+        ...basePayload,
+        workflowLabel: `Short Film Location (${converted.title || 'Custom Workflow'})`,
+        importedTemplate: {
+          workflowId: `custom-lib-${workflowId}`,
+          templateName: converted.title,
+          bindings: bindingsResult.bindings,
+        },
+        customLibraryWorkflowJson: JSON.stringify(converted.apiWorkflow),
+      })
+    } else {
+      job = createQueuedJob(basePayload)
+    }
+
+    setGenerationQueue((prev) => [...prev, job])
+    addComfyLog('status', `Queued location reference for ${location.name} (${angleLabel}) using ${workflowId}`)
+    return { success: true, message: `Queued location reference generation job.` }
+  }, [isConnected, validateDependenciesForQueue, seed, createQueuedJob, addComfyLog])
+
   const handleQueueShortFilmVideos = useCallback(async (payload = {}) => {
     const {
       shotPlan = [],
@@ -13088,6 +13307,42 @@ function GenerateWorkspace({ onOpenWorkflowSetup = null }) {
 
         if (!outputs || typeof outputs !== 'object') continue
 
+      // ── TEXT detection: if it's a text-only workflow ──
+      if (wfId === 'google-gemini-flash-lite') {
+        const preferredKeys = [
+          'preview_text', 'TEXT', 'text', 'STRING', 'string',
+          'preview_markdown', 'markdown', 'result'
+        ]
+        for (const nodeOutput of Object.values(outputs)) {
+          if (!nodeOutput || typeof nodeOutput !== 'object') continue
+          for (const key of preferredKeys) {
+            const value = nodeOutput[key]
+            if (typeof value === 'string' && value.trim()) {
+              return { type: 'text', text: value.trim() }
+            }
+            if (Array.isArray(value)) {
+              const joined = value
+                .map((entry) => (typeof entry === 'string' ? entry : ''))
+                .join('\n')
+                .trim()
+              if (joined) return { type: 'text', text: joined }
+            }
+          }
+          for (const value of Object.values(nodeOutput)) {
+            if (typeof value === 'string' && value.trim()) {
+              return { type: 'text', text: value.trim() }
+            }
+            if (Array.isArray(value)) {
+              const joined = value
+                .map((entry) => (typeof entry === 'string' ? entry : ''))
+                .join('\n')
+                .trim()
+              if (joined) return { type: 'text', text: joined }
+            }
+          }
+        }
+      }
+
         // ── VIDEO detection: scan ALL nodes, ALL keys ──
         // Collect every matching video: multi-output templates (e.g. imported
         // graphs that save both a result and a side-by-side comparison) write
@@ -13835,7 +14090,11 @@ function GenerateWorkspace({ onOpenWorkflowSetup = null }) {
         }
         return new File([result.data], filename, { type: mimeType })
       }
-      const importedJobEntry = isImportedWorkflowId(job.workflowId) ? getImportedWorkflowEntry(job.workflowId) : null
+      const importedJobEntry = job.importedTemplate
+        ? job.importedTemplate
+        : isImportedWorkflowId(job.workflowId)
+          ? getImportedWorkflowEntry(job.workflowId)
+          : null
       const outputPrefix = importedJobEntry ? (
         `${importedJobEntry.manifest?.outputType === 'image'
           ? 'image'
@@ -13910,20 +14169,28 @@ function GenerateWorkspace({ onOpenWorkflowSetup = null }) {
         }, outputPrefix)
 
         if (result) {
-          updateJob(job.id, { status: 'saving', progress: 95 })
-          const saveResult = await saveGenerationResult(result, job.workflowId, job)
-          importedAssets = saveResult?.importedAssets || []
-          if (!saveResult?.didImportAny) {
-            throw new Error('Generation returned a stale/duplicate output; job was not imported. Queue paused for safety.')
+          if (result.type === 'text') {
+            updateJob(job.id, {
+              status: 'done',
+              progress: 100,
+              textOutput: result.text,
+            })
+          } else {
+            updateJob(job.id, { status: 'saving', progress: 95 })
+            const saveResult = await saveGenerationResult(result, job.workflowId, job)
+            importedAssets = saveResult?.importedAssets || []
+            if (!saveResult?.didImportAny) {
+              throw new Error('Generation returned a stale/duplicate output; job was not imported. Queue paused for safety.')
+            }
+            importedAssets = await maybeFinalizePeopleWizardJob(job, importedAssets)
+            rememberLatestWorkflowPreview(job, importedAssets)
+            updateJob(job.id, {
+              status: 'done',
+              progress: 100,
+              restoredFromLedger: false,
+              resultAssetIds: importedAssets.map((asset) => asset?.id).filter(Boolean),
+            })
           }
-          importedAssets = await maybeFinalizePeopleWizardJob(job, importedAssets)
-          rememberLatestWorkflowPreview(job, importedAssets)
-          updateJob(job.id, {
-            status: 'done',
-            progress: 100,
-            restoredFromLedger: false,
-            resultAssetIds: importedAssets.map((asset) => asset?.id).filter(Boolean),
-          })
         } else {
           const msg = 'Generation finished but the output could not be detected'
           addComfyLog('error', msg)
@@ -14091,6 +14358,12 @@ function GenerateWorkspace({ onOpenWorkflowSetup = null }) {
         } catch (error) {
           throw new Error(`Custom workflow JSON is invalid: ${error?.message || error}`)
         }
+      } else if (job.customLibraryWorkflowJson) {
+        try {
+          workflowJson = JSON.parse(job.customLibraryWorkflowJson)
+        } catch (error) {
+          throw new Error(`Custom library workflow JSON is invalid: ${error?.message || error}`)
+        }
       } else if (isImportedWorkflowId(job.workflowId)) {
         const importedEntry = getImportedWorkflowEntry(job.workflowId)
         const read = importedEntry?.workflowPath && window.electronAPI?.readFile
@@ -14148,6 +14421,7 @@ function GenerateWorkspace({ onOpenWorkflowSetup = null }) {
         modifyLocalApiWorkflow,
         modifyFrameInterpolationWorkflow,
         modifyTopazVideoUpscaleWorkflow,
+        modifyGeminiPromptWorkflow,
       } = await import('../services/comfyui')
 
       let modifiedWorkflow = null
@@ -14523,6 +14797,13 @@ function GenerateWorkspace({ onOpenWorkflowSetup = null }) {
             filenamePrefix: outputPrefix || 'audio/short_film_voice',
           })
           break
+        case 'google-gemini-flash-lite':
+          modifiedWorkflow = modifyGeminiPromptWorkflow(workflowJson, {
+            prompt: job.prompt,
+            seed: job.seed,
+            systemPrompt: job.systemPrompt,
+          })
+          break
         default:
           if (importedJobEntry?.bindings) {
             modifiedWorkflow = applyImportedWorkflowBindings(workflowJson, importedJobEntry.bindings, {
@@ -14565,19 +14846,27 @@ function GenerateWorkspace({ onOpenWorkflowSetup = null }) {
 
       // Save result to assets
       if (result) {
-        updateJob(job.id, { status: 'saving', progress: 95 })
-        const saveResult = await saveGenerationResult(result, job.workflowId, job)
-        importedAssets = saveResult?.importedAssets || []
-        if (!saveResult?.didImportAny) {
-          throw new Error('Generation returned a stale/duplicate output; job was not imported. Queue paused for safety.')
+        if (result.type === 'text') {
+          updateJob(job.id, {
+            status: 'done',
+            progress: 100,
+            textOutput: result.text,
+          })
+        } else {
+          updateJob(job.id, { status: 'saving', progress: 95 })
+          const saveResult = await saveGenerationResult(result, job.workflowId, job)
+          importedAssets = saveResult?.importedAssets || []
+          if (!saveResult?.didImportAny) {
+            throw new Error('Generation returned a stale/duplicate output; job was not imported. Queue paused for safety.')
+          }
+          importedAssets = await maybeFinalizePeopleWizardJob(job, importedAssets)
+          rememberLatestWorkflowPreview(job, importedAssets)
+          updateJob(job.id, {
+            status: 'done',
+            progress: 100,
+            resultAssetIds: importedAssets.map((asset) => asset?.id).filter(Boolean),
+          })
         }
-        importedAssets = await maybeFinalizePeopleWizardJob(job, importedAssets)
-        rememberLatestWorkflowPreview(job, importedAssets)
-        updateJob(job.id, {
-          status: 'done',
-          progress: 100,
-          resultAssetIds: importedAssets.map((asset) => asset?.id).filter(Boolean),
-        })
       } else {
         const msg = 'Generation finished but the output could not be detected'
         addComfyLog('error', msg)
@@ -14990,394 +15279,6 @@ function GenerateWorkspace({ onOpenWorkflowSetup = null }) {
               </>
             )}
 
-            {generationMode === 'single' && false && (
-              <>
-                {/* Workflow selector */}
-                <div>
-                  <label className="text-[10px] text-sf-text-muted uppercase tracking-wider">Workflow</label>
-                  <div className="mt-1 flex items-center gap-2">
-                    <div className="flex flex-wrap items-center gap-1">
-                      {['lite', 'standard', 'pro', 'cloud'].map((tierId) => {
-                        const tierMeta = HARDWARE_TIERS[tierId]
-                        if (!tierMeta) return null
-                        return (
-                          <span key={tierId} className={`px-1.5 py-0.5 rounded border text-[9px] ${tierMeta.badgeClass}`}>
-                            {tierMeta.shortLabel}
-                          </span>
-                        )
-                      })}
-                    </div>
-                  </div>
-                  <div className="mt-1 text-[9px] text-sf-text-muted">
-                    <span
-                      className="underline decoration-dotted cursor-help"
-                      title="Quick guide: Lite is usually 6-8GB VRAM, Standard is usually 12-16GB, Pro is usually 24GB+, and Cloud uses partner credits."
-                    >
-                      Not sure your VRAM?
-                    </span>{' '}
-                    6-8GB = Lite, 12-16GB = Standard, 24GB+ = Pro, Cloud = credits.
-                  </div>
-                  {openWorkflowHint && (
-                    <div className="mt-1 text-[9px] text-green-400">{openWorkflowHint}</div>
-                  )}
-                  <div className="mt-2 space-y-2">
-                    {currentCategoryWorkflowGroups.map((group) => (
-                      <div key={group.id} className="space-y-1">
-                        {currentCategoryWorkflowGroups.length > 1 && (
-                          <div className="flex items-center justify-between gap-2">
-                            <div className="text-[10px] font-medium uppercase tracking-wider text-sf-text-muted">
-                              {group.label}
-                            </div>
-                            <div className="text-[9px] text-sf-text-muted">
-                              {group.helper}
-                            </div>
-                          </div>
-                        )}
-                        <div className="flex flex-wrap gap-2">
-                          {group.workflows.map((wf) => {
-                            const isActiveWorkflow = workflowId === wf.id
-                            const tierMeta = getWorkflowTierMeta(wf.id)
-                            const runtimeLabel = formatWorkflowHardwareRuntime(wf.id)
-                            return (
-                              <button
-                                key={wf.id}
-                                onClick={() => setWorkflowId(wf.id)}
-                                className={`min-w-[220px] flex-1 px-3 py-2 rounded-lg border text-xs text-left transition-colors ${
-                                  isActiveWorkflow
-                                    ? 'bg-sf-accent/20 border-sf-accent text-sf-accent'
-                                    : 'bg-sf-dark-800 border-sf-dark-600 text-sf-text-muted hover:border-sf-dark-500'
-                                }`}
-                              >
-                                <div className="font-medium">{wf.label}</div>
-                                <div className="text-[9px] opacity-70 mt-0.5">{wf.description}</div>
-                                <div className="mt-1 flex items-center justify-between gap-1">
-                                  <span className={`px-1.5 py-0.5 rounded border text-[9px] ${tierMeta?.badgeClass || 'border-sf-dark-600 bg-sf-dark-700 text-sf-text-muted'}`}>
-                                    {tierMeta?.shortLabel || 'Unknown'}
-                                  </span>
-                                  <span className="text-[9px] opacity-70 whitespace-nowrap">{runtimeLabel}</span>
-                                </div>
-                              </button>
-                            )
-                          })}
-                        </div>
-                      </div>
-                    ))}
-                  </div>
-                </div>
-
-                {/* Workflow-specific settings */}
-                {category === 'video' && (
-                  <>
-                {/* Prompt */}
-                <div>
-                  <label className="text-[10px] text-sf-text-muted uppercase tracking-wider">Prompt</label>
-                  <textarea value={prompt} onChange={e => setPrompt(e.target.value)} rows={3}
-                    className="mt-1 w-full bg-sf-dark-800 border border-sf-dark-600 rounded-lg px-3 py-2 text-xs text-sf-text-primary focus:outline-none focus:border-sf-accent resize-none"
-                    placeholder="Describe the video you want to generate..."
-                  />
-                </div>
-                <div>
-                  <label className="text-[10px] text-sf-text-muted uppercase tracking-wider">Negative Prompt</label>
-                  <textarea value={negativePrompt} onChange={e => setNegativePrompt(e.target.value)} rows={2}
-                    className="mt-1 w-full bg-sf-dark-800 border border-sf-dark-600 rounded-lg px-3 py-2 text-xs text-sf-text-primary focus:outline-none focus:border-sf-accent resize-none"
-                    placeholder="What to avoid..."
-                  />
-                </div>
-                {/* Cinematography tags */}
-                <div>
-                  <label className="text-[10px] text-sf-text-muted uppercase tracking-wider mb-1 block">Cinematography Tags</label>
-                  <CinematographyTags selectedTags={selectedTags}
-                    onAddTag={t => setSelectedTags(prev => [...prev, t])}
-                    onRemoveTag={t => setSelectedTags(prev => prev.filter(x => x !== t))}
-                  />
-                </div>
-                {workflowId === 'wan22-i2v' && (
-                  <div className="p-2 rounded-lg bg-sf-dark-800/60 border border-sf-dark-700">
-                    <label className="text-[10px] text-sf-text-muted uppercase tracking-wider">WAN 2.2 Quality Preset</label>
-                    <select
-                      value={wanQualityPreset}
-                      onChange={(e) => setWanQualityPreset(e.target.value)}
-                      className="mt-1 w-full bg-sf-dark-800 border border-sf-dark-600 rounded px-2 py-1 text-xs text-sf-text-primary"
-                    >
-                      <option value="face-lock">Face Lock (recommended for character consistency)</option>
-                      <option value="balanced">Balanced (default WAN behavior)</option>
-                    </select>
-                    <p className="mt-1 text-[9px] text-sf-text-muted">
-                      Face Lock increases sampler quality and adds identity-preserving prompt guards. Use Balanced for faster, looser motion.
-                    </p>
-                  </div>
-                )}
-                {/* Duration / Resolution / FPS / Seed */}
-                <div className="grid grid-cols-2 gap-3">
-                  <div>
-                    <label className="text-[10px] text-sf-text-muted uppercase tracking-wider">Duration</label>
-                    <div className="flex gap-1 mt-1">
-                      {videoDurationPresets.map(d => (
-                        <button key={d} onClick={() => setDuration(d)}
-                          className={`flex-1 py-1 rounded text-xs ${duration === d ? 'bg-sf-accent text-white' : 'bg-sf-dark-800 text-sf-text-muted hover:bg-sf-dark-700'}`}
-                        >{d}s</button>
-                      ))}
-                    </div>
-                  </div>
-                  <div>
-                    <label className="text-[10px] text-sf-text-muted uppercase tracking-wider">Resolution</label>
-                    <select value={`${resolution.width}x${resolution.height}`}
-                      onChange={e => { const [w, h] = e.target.value.split('x').map(Number); setResolution({ width: w, height: h }) }}
-                      className="mt-1 w-full bg-sf-dark-800 border border-sf-dark-600 rounded px-2 py-1 text-xs text-sf-text-primary"
-                    >
-                      <optgroup label="16:9 Landscape">
-                        {['ltx23-i2v', 'ltx23-ia2v', 'ltx23-t2v'].includes(workflowId) && <option value="3840x2160">3840x2160 (UHD)</option>}
-                        <option value="1920x1080">1920x1080</option>
-                        <option value="1280x720">1280x720</option>
-                        <option value="960x540">960x540</option>
-                        <option value="1024x576">1024x576</option>
-                        <option value="768x512">768x512</option>
-                      </optgroup>
-                      <optgroup label="9:16 Portrait">
-                        {['ltx23-i2v', 'ltx23-ia2v', 'ltx23-t2v'].includes(workflowId) && <option value="2160x3840">2160x3840 (Vertical UHD)</option>}
-                        <option value="1080x1920">1080x1920</option>
-                        <option value="720x1280">720x1280</option>
-                        <option value="540x960">540x960</option>
-                        <option value="576x1024">576x1024</option>
-                        <option value="512x768">512x768</option>
-                      </optgroup>
-                    </select>
-                    {aspectRatioWarning && (
-                      <div className="mt-2 p-2 bg-yellow-500/10 border border-yellow-500/30 rounded text-[10px] text-yellow-400">
-                        <div className="font-medium mb-1">⚠ Aspect Ratio Mismatch</div>
-                        <div className="text-[9px] opacity-90">
-                          Input: <strong>{aspectRatioWarning.inputResolution}</strong> ({aspectRatioWarning.inputLabel})
-                          <br />
-                          Output: <strong>{aspectRatioWarning.outputResolution}</strong> ({aspectRatioWarning.outputLabel})
-                          <br />
-                          <span className="mt-1 block">
-                            The input image will be resized/stretched to match the output resolution, which may cause distortion or cropping.
-                          </span>
-                        </div>
-                      </div>
-                    )}
-                  </div>
-                  <div>
-                    <label className="text-[10px] text-sf-text-muted uppercase tracking-wider">FPS</label>
-                    <select value={fps} onChange={e => setFps(Number(e.target.value))}
-                      className="mt-1 w-full bg-sf-dark-800 border border-sf-dark-600 rounded px-2 py-1 text-xs text-sf-text-primary"
-                    >
-                      <option value={24}>24 fps</option>
-                      <option value={30}>30 fps</option>
-                    </select>
-                  </div>
-                  <div>
-                    <label className="text-[10px] text-sf-text-muted uppercase tracking-wider">Seed</label>
-                    <div className="flex gap-1 mt-1">
-                      <input type="number" value={seed} onChange={e => setSeed(Number(e.target.value))}
-                        className="flex-1 bg-sf-dark-800 border border-sf-dark-600 rounded px-2 py-1 text-xs text-sf-text-primary"
-                      />
-                      <button onClick={randomizeSeed} className="p-1 bg-sf-dark-700 hover:bg-sf-dark-600 rounded" title="Randomize">
-                        <RefreshCw className="w-3 h-3 text-sf-text-muted" />
-                      </button>
-                    </div>
-                  </div>
-                </div>
-              </>
-            )}
-
-            {category === 'image' && (
-              <>
-                <div>
-                  <label className="text-[10px] text-sf-text-muted uppercase tracking-wider">Prompt</label>
-                  <textarea value={prompt} onChange={e => setPrompt(e.target.value)} rows={3}
-                    className="mt-1 w-full bg-sf-dark-800 border border-sf-dark-600 rounded-lg px-3 py-2 text-xs text-sf-text-primary focus:outline-none focus:border-sf-accent resize-none"
-                    placeholder={
-                      workflowId === 'image-edit' || workflowId === 'seedream-5-lite-image-edit'
-                        ? 'Describe the edit (e.g. remove person on left or change color of car)'
-                        : (workflowId === 'z-image-turbo' || workflowId === 'nano-banana-2' || workflowId === 'grok-text-to-image' || workflowId === 'nano-banana-pro')
-                          ? 'Describe the image you want to generate...'
-                          : 'Camera angle prompts are preset for this workflow'
-                    }
-                  />
-                </div>
-                {workflowId === 'image-edit' && (
-                  <>
-                    <div className="grid grid-cols-2 gap-3">
-                      <div>
-                        <label className="text-[10px] text-sf-text-muted uppercase tracking-wider">Steps</label>
-                        <input type="number" value={editSteps} onChange={e => setEditSteps(Number(e.target.value))} min={1} max={100}
-                          className="mt-1 w-full bg-sf-dark-800 border border-sf-dark-600 rounded px-2 py-1 text-xs text-sf-text-primary"
-                        />
-                      </div>
-                      <div>
-                        <label className="text-[10px] text-sf-text-muted uppercase tracking-wider">CFG Scale</label>
-                        <input type="number" value={editCfg} onChange={e => setEditCfg(Number(e.target.value))} min={1} max={20} step={0.5}
-                          className="mt-1 w-full bg-sf-dark-800 border border-sf-dark-600 rounded px-2 py-1 text-xs text-sf-text-primary"
-                        />
-                      </div>
-                    </div>
-                    <div>
-                      <label className="text-[10px] text-sf-text-muted uppercase tracking-wider">Reference images (optional)</label>
-                      <p className="text-[9px] text-sf-text-muted mt-0.5 mb-1">Qwen can use 1–2 reference images for style or subject. Annotate the same image with circles and labels (e.g. &quot;remove this&quot;) then use as ref.</p>
-                      {assets.filter(a => a.type === 'image').length === 0 && !annotationModalOpen && (
-                        <p className="text-[9px] text-sf-text-muted mb-1.5">Add images in the <strong>Assets</strong> panel, or use <strong>Annotate image…</strong> to mark up your input.</p>
-                      )}
-                      <div className="flex items-center gap-2 mb-1.5">
-                        <button
-                          type="button"
-                          onClick={openAnnotationModal}
-                          disabled={annotationPreparing}
-                          className="inline-flex items-center gap-1 px-2 py-1 rounded bg-sf-dark-700 hover:bg-sf-dark-600 text-sf-text-secondary text-xs"
-                        >
-                          {annotationPreparing ? <Loader2 className="w-3 h-3 animate-spin" /> : <PenLine className="w-3 h-3" />}
-                          {annotationPreparing ? 'Preparing frame…' : 'Annotate image…'}
-                        </button>
-                      </div>
-                      <div className="grid grid-cols-2 gap-2">
-                        <select
-                          value={referenceAssetId1 || ''}
-                          onChange={e => setReferenceAssetId1(e.target.value || null)}
-                          className="w-full bg-sf-dark-800 border border-sf-dark-600 rounded px-2 py-1.5 text-xs text-sf-text-primary focus:outline-none focus:border-sf-accent"
-                        >
-                          <option value="">None</option>
-                          {assets.filter(a => a.type === 'image').map(a => (
-                            <option key={a.id} value={a.id}>{a.name}</option>
-                          ))}
-                        </select>
-                        <select
-                          value={referenceAssetId2 || ''}
-                          onChange={e => setReferenceAssetId2(e.target.value || null)}
-                          className="w-full bg-sf-dark-800 border border-sf-dark-600 rounded px-2 py-1.5 text-xs text-sf-text-primary focus:outline-none focus:border-sf-accent"
-                        >
-                          <option value="">None</option>
-                          {assets.filter(a => a.type === 'image').map(a => (
-                            <option key={a.id} value={a.id}>{a.name}</option>
-                          ))}
-                        </select>
-                      </div>
-                    </div>
-                  </>
-                )}
-                {imageResolutionControlVisible && (
-                  <div>
-                    <label className="text-[10px] text-sf-text-muted uppercase tracking-wider">Image Size</label>
-                    <select
-                      value={selectedImageResolutionValue}
-                      onChange={e => {
-                        const [w, h] = e.target.value.split('x').map(Number)
-                        setImageResolution({ width: w, height: h })
-                      }}
-                      className="mt-1 w-full bg-sf-dark-800 border border-sf-dark-600 rounded px-2 py-1 text-xs text-sf-text-primary"
-                    >
-                      {imageResolutionOptions.map((option) => (
-                        <option
-                          key={`image-resolution-${workflowId}-${option.id}`}
-                          value={`${option.width}x${option.height}`}
-                        >
-                          {option.label} ({option.width}x{option.height})
-                        </option>
-                      ))}
-                    </select>
-                    {imageResolutionHelperText && (
-                      <p className="mt-1 text-[9px] text-sf-text-muted">
-                        {imageResolutionHelperText}
-                      </p>
-                    )}
-                  </div>
-                )}
-                {seedreamUsesInputResolution && (
-                  <div className="rounded-lg border border-sf-dark-700 bg-sf-dark-800/40 px-3 py-2">
-                    <div className="text-[10px] uppercase tracking-wider text-sf-text-muted">Image Size</div>
-                    <div className="mt-1 text-xs text-sf-text-primary">
-                      {selectedAssetNativeResolution
-                        ? `${selectedAssetNativeResolution.width}x${selectedAssetNativeResolution.height} (inherits input)`
-                        : 'Inherits input image dimensions'}
-                    </div>
-                    <p className="mt-1 text-[9px] text-sf-text-muted">
-                      Seedream edits keep the source image size instead of using a separate output-size preset.
-                    </p>
-                  </div>
-                )}
-                {(workflowId === 'multi-angles' || workflowId === 'multi-angles-scene') && (
-                  <div className="p-3 bg-sf-dark-800/50 rounded-lg">
-                    <div className="text-[10px] text-sf-text-muted">This workflow generates <strong className="text-sf-text-primary">8 camera angles</strong> from your input image:</div>
-                    <div className="flex flex-wrap gap-1 mt-2">
-                      {['Close-up', 'Wide', '45 Right', '90 Right', 'Aerial', 'Low Angle', '45 Left', '90 Left'].map(a => (
-                        <span key={a} className="px-2 py-0.5 bg-sf-dark-700 rounded text-[9px] text-sf-text-secondary">{a}</span>
-                      ))}
-                    </div>
-                  </div>
-                )}
-                <div>
-                  <label className="text-[10px] text-sf-text-muted uppercase tracking-wider">Seed</label>
-                  <div className="flex gap-1 mt-1">
-                    <input type="number" value={seed} onChange={e => setSeed(Number(e.target.value))}
-                      className="flex-1 bg-sf-dark-800 border border-sf-dark-600 rounded px-2 py-1 text-xs text-sf-text-primary"
-                    />
-                    <button onClick={randomizeSeed} className="p-1 bg-sf-dark-700 hover:bg-sf-dark-600 rounded">
-                      <RefreshCw className="w-3 h-3 text-sf-text-muted" />
-                    </button>
-                  </div>
-                </div>
-              </>
-            )}
-
-            {category === 'audio' && (
-              <>
-                <div>
-                  <label className="text-[10px] text-sf-text-muted uppercase tracking-wider">Style Tags</label>
-                  <textarea value={musicTags} onChange={e => setMusicTags(e.target.value)} rows={2}
-                    className="mt-1 w-full bg-sf-dark-800 border border-sf-dark-600 rounded-lg px-3 py-2 text-xs text-sf-text-primary focus:outline-none focus:border-sf-accent resize-none"
-                    placeholder="cinematic orchestral, epic, dramatic, strings, brass"
-                  />
-                </div>
-                <div>
-                  <label className="text-[10px] text-sf-text-muted uppercase tracking-wider">Lyrics (optional)</label>
-                  <textarea value={lyrics} onChange={e => setLyrics(e.target.value)} rows={4}
-                    className="mt-1 w-full bg-sf-dark-800 border border-sf-dark-600 rounded-lg px-3 py-2 text-xs text-sf-text-primary focus:outline-none focus:border-sf-accent resize-none"
-                    placeholder="Leave empty for instrumental..."
-                  />
-                </div>
-                <div className="grid grid-cols-2 gap-3">
-                  <div>
-                    <label className="text-[10px] text-sf-text-muted uppercase tracking-wider">Duration</label>
-                    <div className="flex gap-1 mt-1">
-                      {[15, 30, 60, 120].map(d => (
-                        <button key={d} onClick={() => setMusicDuration(d)}
-                          className={`flex-1 py-1 rounded text-xs ${musicDuration === d ? 'bg-sf-accent text-white' : 'bg-sf-dark-800 text-sf-text-muted hover:bg-sf-dark-700'}`}
-                        >{d}s</button>
-                      ))}
-                    </div>
-                  </div>
-                  <div>
-                    <label className="text-[10px] text-sf-text-muted uppercase tracking-wider">BPM</label>
-                    <input type="number" value={bpm} onChange={e => setBpm(Number(e.target.value))} min={40} max={240}
-                      className="mt-1 w-full bg-sf-dark-800 border border-sf-dark-600 rounded px-2 py-1 text-xs text-sf-text-primary"
-                    />
-                  </div>
-                  <div>
-                    <label className="text-[10px] text-sf-text-muted uppercase tracking-wider">Key / Scale</label>
-                    <select value={keyscale} onChange={e => setKeyscale(e.target.value)}
-                      className="mt-1 w-full bg-sf-dark-800 border border-sf-dark-600 rounded px-2 py-1 text-xs text-sf-text-primary"
-                    >
-                      {['C major', 'C minor', 'D major', 'D minor', 'E major', 'E minor', 'F major', 'F minor', 'G major', 'G minor', 'A major', 'A minor', 'B major', 'B minor'].map(k => (
-                        <option key={k} value={k}>{k}</option>
-                      ))}
-                    </select>
-                  </div>
-                  <div>
-                    <label className="text-[10px] text-sf-text-muted uppercase tracking-wider">Seed</label>
-                    <div className="flex gap-1 mt-1">
-                      <input type="number" value={seed} onChange={e => setSeed(Number(e.target.value))}
-                        className="flex-1 bg-sf-dark-800 border border-sf-dark-600 rounded px-2 py-1 text-xs text-sf-text-primary"
-                      />
-                      <button onClick={randomizeSeed} className="p-1 bg-sf-dark-700 hover:bg-sf-dark-600 rounded">
-                        <RefreshCw className="w-3 h-3 text-sf-text-muted" />
-                      </button>
-                    </div>
-                  </div>
-                </div>
-              </>
-            )}
-              </>
-            )}
-
             {generationMode === 'yolo' && (
               <>
                 {!workflowDetailOpen ? (
@@ -15554,6 +15455,9 @@ function GenerateWorkspace({ onOpenWorkflowSetup = null }) {
                     onQueueVoices={handleQueueShortFilmVoices}
                     onQueueKeyframes={handleQueueShortFilmKeyframes}
                     onQueueVideos={handleQueueShortFilmVideos}
+                    onQueueCharacterImage={handleQueueShortFilmCharacterImage}
+                    onQueueLocationImage={handleQueueShortFilmLocationImage}
+                    onQueueStorySuggest={handleQueueShortFilmStorySuggest}
                     setYoloVideoFps={setYoloVideoFps}
                     setResolution={setResolution}
                     setImageResolution={setImageResolution}

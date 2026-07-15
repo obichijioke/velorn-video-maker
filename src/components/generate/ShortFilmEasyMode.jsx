@@ -14,6 +14,7 @@ import {
   Trash2,
   Volume2,
   Wand2,
+  Loader2,
 } from 'lucide-react'
 import {
   buildShortFilmVideoPrompt,
@@ -22,7 +23,12 @@ import {
   SHORT_FILM_DIALOGUE_MOUTH_GUIDANCE,
   SHORT_FILM_KEYFRAME_WORKFLOW_OPTIONS,
   SHORT_FILM_VIDEO_RESOLUTION_OPTIONS,
+  buildShortFilmCharacterPrompt,
+  buildShortFilmLocationPrompt,
 } from '../../config/shortFilmConfig'
+import lmstudio from '../../services/lmstudio'
+import { useCustomWorkflowLibrary } from '../../hooks/useCustomWorkflowLibrary'
+import { getImportedManifests } from '../../config/importedWorkflowRegistry'
 
 const DRAFT_STORAGE_KEY = 'comfystudio-short-film-easy-mode-draft-v1'
 
@@ -598,6 +604,9 @@ export default function ShortFilmEasyMode({
   onQueueVoices,
   onQueueKeyframes,
   onQueueVideos,
+  onQueueCharacterImage,
+  onQueueLocationImage,
+  onQueueStorySuggest,
   setResolution,
   setImageResolution,
   setYoloVideoFps,
@@ -614,6 +623,20 @@ export default function ShortFilmEasyMode({
   const [selectedVideoShotId, setSelectedVideoShotId] = useState('')
   const [videoPromptOverrides, setVideoPromptOverrides] = useState({})
   const [editingShotId, setEditingShotId] = useState('')
+
+  const [storySuggestTopic, setStorySuggestTopic] = useState('')
+  const [storySuggestProvider, setStorySuggestProvider] = useState('cloud')
+  const [storySuggestLoading, setStorySuggestLoading] = useState(false)
+  const [storySuggestError, setStorySuggestError] = useState('')
+  const [storySuggestResult, setStorySuggestResult] = useState(null)
+  const [cloudJobId, setCloudJobId] = useState('')
+
+  const [characterGenWorkflow, setCharacterGenWorkflow] = useState({})
+  const [characterGenPrompt, setCharacterGenPrompt] = useState({})
+
+  const [locationGenWorkflow, setLocationGenWorkflow] = useState({})
+  const [locationGenPrompt, setLocationGenPrompt] = useState({})
+  const [locationGenAngle, setLocationGenAngle] = useState({})
 
   const imageAssets = useMemo(
     () => assets.filter((asset) => asset?.type === 'image'),
@@ -727,6 +750,298 @@ export default function ShortFilmEasyMode({
     setImageResolution?.(outputResolution)
     setYoloVideoFps?.(Number(draft.videoFps) || 24)
   }, [draft.videoFps, outputResolution, setImageResolution, setResolution, setYoloVideoFps])
+
+  // Sync character prompt previews when character details change
+  useEffect(() => {
+    setCharacterGenPrompt((prev) => {
+      const next = { ...prev }
+      let updated = false
+      for (const char of characters) {
+        if (!next[char.id]) {
+          next[char.id] = buildShortFilmCharacterPrompt(char)
+          updated = true
+        }
+      }
+      return updated ? next : prev
+    })
+  }, [characters])
+
+  // Auto-bind character image references when they finish generating
+  useEffect(() => {
+    let changed = false
+    const nextCharacters = characters.map((char) => {
+      const matchingAsset = assets.find((asset) => {
+        if (asset?.type !== 'image') return false
+        return (
+          asset?.shortFilm?.kind === 'character-reference' &&
+          String(asset.shortFilm.characterId) === String(char.id)
+        )
+      })
+      if (matchingAsset && char.referenceAssetId !== matchingAsset.id) {
+        changed = true
+        return { ...char, referenceAssetId: matchingAsset.id }
+      }
+      return char
+    })
+    if (changed) {
+      setCharacters(nextCharacters)
+    }
+  }, [assets, characters])
+
+  // Sync location prompt previews when location details or selected angle changes
+  useEffect(() => {
+    setLocationGenPrompt((prev) => {
+      const next = { ...prev }
+      let updated = false
+      for (const loc of locations) {
+        const selectedAngleId = locationGenAngle[loc.id] || 'heroAssetId'
+        const angleLabel = selectedAngleId === 'heroAssetId' ? 'Hero'
+          : selectedAngleId === 'wideAssetId' ? 'Wide'
+          : selectedAngleId === 'reverseAssetId' ? 'Reverse'
+          : 'Detail'
+        if (!next[loc.id]) {
+          next[loc.id] = buildShortFilmLocationPrompt(loc, angleLabel)
+          updated = true
+        }
+      }
+      return updated ? next : prev
+    })
+  }, [locations, locationGenAngle])
+
+  // Auto-bind location image references when they finish generating
+  useEffect(() => {
+    let changed = false
+    const nextLocations = locations.map((loc) => {
+      const matchingAsset = assets.find((asset) => {
+        if (asset?.type !== 'image') return false
+        return (
+          asset?.shortFilm?.kind === 'location-reference' &&
+          String(asset.shortFilm.locationId) === String(loc.id)
+        )
+      })
+      if (matchingAsset) {
+        const field = matchingAsset.shortFilm.angleField || 'heroAssetId'
+        if (loc[field] !== matchingAsset.id) {
+          changed = true
+          return { ...loc, [field]: matchingAsset.id }
+        }
+      }
+      return loc
+    })
+    if (changed) {
+      setLocations(nextLocations)
+    }
+  }, [assets, locations])
+
+  // Check cloud story suggestion completion
+  const activeCloudSuggestJob = useMemo(() => {
+    if (!cloudJobId) return null
+    return (generationQueue || []).find((job) => job.id === cloudJobId)
+  }, [cloudJobId, generationQueue])
+
+  useEffect(() => {
+    if (activeCloudSuggestJob && activeCloudSuggestJob.status === 'done' && activeCloudSuggestJob.textOutput) {
+      setCloudJobId('')
+      setStorySuggestLoading(false)
+      const parsed = parseSuggestedStoryJson(activeCloudSuggestJob.textOutput)
+      if (parsed) {
+        setStorySuggestResult(parsed)
+      } else {
+        setStorySuggestError('Failed to parse the suggested story outline from Gemini. It may not have returned valid JSON.')
+      }
+    } else if (activeCloudSuggestJob && activeCloudSuggestJob.status === 'error') {
+      setCloudJobId('')
+      setStorySuggestLoading(false)
+      setStorySuggestError(activeCloudSuggestJob.error || 'Gemini story suggestion failed.')
+    }
+  }, [activeCloudSuggestJob])
+
+  const activePortraitJob = (characterId) => {
+    return (generationQueue || []).find(
+      (job) =>
+        job?.shortFilm?.kind === 'character-reference' &&
+        String(job?.shortFilm?.characterId) === String(characterId) &&
+        ['pending', 'configuring', 'queuing', 'running', 'saving'].includes(job.status)
+    )
+  }
+
+  const { workflows: customWorkflows } = useCustomWorkflowLibrary(true)
+
+  const importedTemplates = useMemo(() => {
+    try {
+      return getImportedManifests() || []
+    } catch (_) {
+      return []
+    }
+  }, [])
+
+  const handleGenerateStoryConcept = async () => {
+    setStorySuggestError('')
+    setStorySuggestResult(null)
+    setStorySuggestLoading(true)
+
+    if (storySuggestProvider === 'local') {
+      try {
+        const connected = await lmstudio.checkConnection()
+        if (!connected) {
+          throw new Error('Could not connect to LM Studio. Please check that LM Studio is running on localhost:1234.')
+        }
+        const models = await lmstudio.listModels()
+        const loadedModel = models.find((m) => m.state === 'loaded' || m.loaded === true)
+        if (!loadedModel && models.length === 0) {
+          throw new Error('No models found in LM Studio.')
+        }
+        const modelId = loadedModel ? loadedModel.id : models[0].id
+        if (!loadedModel) {
+          await lmstudio.loadModel(modelId)
+        }
+
+        const { buildShortFilmStorySuggestPrompt } = await import('../../config/shortFilmConfig')
+        const systemPrompt = 'You are a JSON screenplay bot. Return ONLY a valid JSON object matching the requested structure.'
+        const prompt = buildShortFilmStorySuggestPrompt(storySuggestTopic)
+
+        const response = await lmstudio.chatCompletion(modelId, [
+          { role: 'system', content: systemPrompt },
+          { role: 'user', content: prompt }
+        ], { temperature: 0.7 })
+
+        const textOutput = response?.choices?.[0]?.message?.content
+        if (!textOutput) {
+          throw new Error('LM Studio returned an empty response.')
+        }
+
+        const parsed = parseSuggestedStoryJson(textOutput)
+        if (!parsed) {
+          throw new Error('Failed to parse JSON concept outline from local LLM.')
+        }
+        setStorySuggestResult(parsed)
+      } catch (error) {
+        setStorySuggestError(error?.message || 'Local suggestion generation failed.')
+      } finally {
+        setStorySuggestLoading(false)
+      }
+    } else {
+      try {
+        const res = await onQueueStorySuggest({
+          topic: storySuggestTopic,
+          title: draft.title || 'Short Film Concept',
+        })
+        if (!res?.success) {
+          throw new Error(res?.error || 'Failed to queue cloud suggestion job.')
+        }
+        setCloudJobId(res.jobId)
+      } catch (error) {
+        setStorySuggestError(error?.message || 'Cloud suggestion queue failed.')
+        setStorySuggestLoading(false)
+      }
+    }
+  }
+
+  const handleApplyStoryConcept = () => {
+    if (!storySuggestResult) return
+    updateDraft({
+      title: storySuggestResult.title || draft.title,
+      premise: storySuggestResult.premise || draft.premise,
+      creativeDirection: storySuggestResult.creativeDirection || draft.creativeDirection,
+    })
+
+    if (storySuggestResult.characters.length > 0) {
+      const normalizedChars = storySuggestResult.characters.map((c, i) => ({
+        id: `char-${Date.now()}-${i}`,
+        name: c.name || `Character ${i + 1}`,
+        slug: c.slug || `character_${i + 1}`,
+        role: c.role || 'Lead',
+        visualNotes: c.visualNotes || '',
+        voicePreset: c.voiceNotes || 'George',
+        referenceAssetId: '',
+      }))
+      setCharacters(normalizedChars)
+    }
+
+    if (storySuggestResult.locations.length > 0) {
+      const normalizedLocs = storySuggestResult.locations.map((l, i) => ({
+        id: `loc-${Date.now()}-${i}`,
+        name: l.name || `Location ${i + 1}`,
+        slug: l.slug || `location_${i + 1}`,
+        description: l.description || '',
+        heroAssetId: '',
+        wideAssetId: '',
+        reverseAssetId: '',
+        detailAssetId: '',
+      }))
+      setLocations(normalizedLocs)
+    }
+
+    setStorySuggestResult(null)
+    setStorySuggestTopic('')
+  }
+
+  const handleGeneratePortrait = async (character) => {
+    if (!onQueueCharacterImage) return
+    const selection = characterGenWorkflow[character.id] || 'z-image-turbo'
+    let workflowId = selection
+    let kind = 'standard'
+
+    if (selection.startsWith('custom-')) {
+      workflowId = selection.replace('custom-', '')
+      kind = 'custom'
+    } else if (selection.startsWith('tpl-')) {
+      workflowId = selection
+      kind = 'template'
+    }
+
+    await onQueueCharacterImage({
+      character,
+      title: draft.title,
+      workflowId,
+      kind,
+      prompt: characterGenPrompt[character.id] || buildShortFilmCharacterPrompt(character),
+    })
+  }
+
+  const activeLocationJob = (locationId, angleField) => {
+    return (generationQueue || []).find(
+      (job) =>
+        job?.shortFilm?.kind === 'location-reference' &&
+        String(job?.shortFilm?.locationId) === String(locationId) &&
+        job?.shortFilm?.angleField === angleField &&
+        ['pending', 'configuring', 'queuing', 'running', 'saving'].includes(job.status)
+    )
+  }
+
+  const handleGenerateLocationPortrait = async (location) => {
+    if (!onQueueLocationImage) return
+    const selection = locationGenWorkflow[location.id] || 'z-image-turbo'
+    const angleField = locationGenAngle[location.id] || 'heroAssetId'
+    const angleLabel = angleField === 'heroAssetId' ? 'Hero'
+      : angleField === 'wideAssetId' ? 'Wide'
+      : angleField === 'reverseAssetId' ? 'Reverse'
+      : 'Detail'
+
+    let workflowId = selection
+    let kind = 'standard'
+
+    if (selection.startsWith('custom-')) {
+      workflowId = selection.replace('custom-', '')
+      kind = 'custom'
+    } else if (selection.startsWith('tpl-')) {
+      workflowId = selection
+      kind = 'template'
+    }
+
+    const defaultPrompt = buildShortFilmLocationPrompt(location, angleLabel)
+    const prompt = locationGenPrompt[location.id] || defaultPrompt
+
+    await onQueueLocationImage({
+      location,
+      angleField,
+      angleLabel,
+      title: draft.title,
+      workflowId,
+      kind,
+      prompt,
+    })
+  }
 
   const currentStepIndex = Math.max(0, STEPS.findIndex((entry) => entry.id === draft.step))
   const currentVoiceWorkflow = VOICE_WORKFLOW_OPTIONS.find((option) => option.id === draft.voiceWorkflow) || VOICE_WORKFLOW_OPTIONS[0]
@@ -1005,6 +1320,106 @@ export default function ShortFilmEasyMode({
         </p>
       </div>
 
+      {/* AI Story Suggester Panel */}
+      <div className="rounded-xl border border-sf-accent/30 bg-sf-accent/5 p-4 space-y-3">
+        <div className="flex items-center justify-between">
+          <div className="flex items-center gap-2">
+            <Wand2 className="h-5 w-5 text-sf-accent animate-pulse" />
+            <h3 className="text-sm font-semibold text-sf-text-primary">AI Story Suggester</h3>
+          </div>
+          <div className="flex gap-2">
+            <button
+              type="button"
+              onClick={() => setStorySuggestProvider('cloud')}
+              className={`px-2.5 py-1 text-xs rounded border transition-colors ${storySuggestProvider === 'cloud' ? 'bg-sf-accent/20 border-sf-accent text-sf-accent' : 'bg-sf-dark-800 border-sf-dark-700 text-sf-text-muted hover:border-sf-dark-600'}`}
+            >
+              Cloud (Gemini)
+            </button>
+            <button
+              type="button"
+              onClick={() => setStorySuggestProvider('local')}
+              className={`px-2.5 py-1 text-xs rounded border transition-colors ${storySuggestProvider === 'local' ? 'bg-sf-accent/20 border-sf-accent text-sf-accent' : 'bg-sf-dark-800 border-sf-dark-700 text-sf-text-muted hover:border-sf-dark-600'}`}
+            >
+              Local (LM Studio)
+            </button>
+          </div>
+        </div>
+
+        <p className="text-xs text-sf-text-muted">
+          Need inspiration? Enter a theme or genre below, and Velorn will suggest a Title, Premise, Creative Direction, Characters, and Locations.
+        </p>
+
+        <div className="flex items-center gap-2">
+          <input
+            type="text"
+            value={storySuggestTopic}
+            onChange={(e) => setStorySuggestTopic(e.target.value)}
+            placeholder="e.g. A noir detective in a neon cyberpunk alley, or two travelers in a haunted cabin..."
+            disabled={storySuggestLoading}
+            className="flex-1 rounded-lg border border-sf-dark-700 bg-sf-dark-950 px-3 py-1.5 text-xs text-sf-text-primary outline-none focus:border-sf-accent"
+          />
+          <button
+            type="button"
+            onClick={handleGenerateStoryConcept}
+            disabled={storySuggestLoading}
+            className="flex items-center gap-1.5 rounded-lg bg-sf-accent px-4 py-1.5 text-xs font-semibold text-white hover:bg-sf-accent-hover disabled:bg-sf-dark-700 disabled:text-sf-text-muted"
+          >
+            {storySuggestLoading ? (
+              <>
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                <span>Suggesting...</span>
+              </>
+            ) : (
+              <span>Suggest Concept</span>
+            )}
+          </button>
+        </div>
+
+        {storySuggestError && (
+          <p className="text-xs text-red-400 font-medium">{storySuggestError}</p>
+        )}
+
+        {storySuggestResult && (
+          <div className="mt-3 rounded-lg border border-sf-dark-700 bg-sf-dark-900/60 p-3 space-y-2 animate-fadeIn">
+            <div className="flex justify-between items-start">
+              <div>
+                <h4 className="text-xs font-semibold text-sf-accent uppercase">Suggested Idea</h4>
+                <div className="text-sm font-semibold text-sf-text-primary mt-1">{storySuggestResult.title}</div>
+              </div>
+              <button
+                type="button"
+                onClick={handleApplyStoryConcept}
+                className="flex items-center gap-1 px-3 py-1 bg-sf-accent hover:bg-sf-accent-hover text-white rounded text-xs font-semibold animate-bounce"
+              >
+                <CheckCircle2 className="h-3.5 w-3.5" />
+                <span>Apply Concept</span>
+              </button>
+            </div>
+            <div className="text-xs text-sf-text-secondary"><span className="font-semibold text-sf-text-muted">Premise:</span> {storySuggestResult.premise}</div>
+            <div className="text-xs text-sf-text-secondary"><span className="font-semibold text-sf-text-muted">Style:</span> {storySuggestResult.creativeDirection}</div>
+
+            <div className="grid grid-cols-2 gap-2 mt-2 pt-2 border-t border-sf-dark-800">
+              <div>
+                <div className="text-[10px] text-sf-text-muted uppercase font-semibold">Suggested Cast ({storySuggestResult.characters.length})</div>
+                <div className="flex flex-wrap gap-1 mt-1">
+                  {storySuggestResult.characters.map((c, i) => (
+                    <span key={i} className="px-1.5 py-0.5 rounded bg-sf-dark-800 text-[10px] text-sf-text-secondary" title={c.role}>{c.name}</span>
+                  ))}
+                </div>
+              </div>
+              <div>
+                <div className="text-[10px] text-sf-text-muted uppercase font-semibold">Suggested Locations ({storySuggestResult.locations.length})</div>
+                <div className="flex flex-wrap gap-1 mt-1">
+                  {storySuggestResult.locations.map((l, i) => (
+                    <span key={i} className="px-1.5 py-0.5 rounded bg-sf-dark-800 text-[10px] text-sf-text-secondary">{l.name}</span>
+                  ))}
+                </div>
+              </div>
+            </div>
+          </div>
+        )}
+      </div>
+
       <div className="grid gap-3 lg:grid-cols-[0.9fr_1.1fr]">
         <div className="rounded-xl border border-sf-dark-700 bg-sf-dark-900/80 p-4">
           <FieldLabel>Title</FieldLabel>
@@ -1175,6 +1590,74 @@ export default function ShortFilmEasyMode({
                   className="mt-1 w-full resize-none rounded-lg border border-sf-dark-700 bg-sf-dark-950 px-3 py-2 text-xs text-sf-text-primary outline-none focus:border-sf-accent"
                 />
               </div>
+
+              {/* AI Portrait Generator */}
+              <div className="mt-3 rounded-lg border border-sf-dark-700 bg-sf-dark-950/40 p-3 space-y-2">
+                <div className="flex items-center justify-between">
+                  <div className="flex items-center gap-1.5">
+                    <ImageIcon className="h-3.5 w-3.5 text-sf-accent animate-pulse" />
+                    <span className="text-xs font-semibold text-sf-text-primary">AI Portrait Generator</span>
+                  </div>
+                  <select
+                    value={characterGenWorkflow[character.id] || 'z-image-turbo'}
+                    onChange={(e) => setCharacterGenWorkflow((prev) => ({ ...prev, [character.id]: e.target.value }))}
+                    className="rounded border border-sf-dark-700 bg-sf-dark-950 px-2 py-0.5 text-[10px] text-sf-text-secondary outline-none focus:border-sf-accent"
+                  >
+                    <optgroup label="Standard Image Workflows">
+                      <option value="z-image-turbo">Local (Z-Image Turbo)</option>
+                      <option value="flux2-text-to-image">Local (Flux 2)</option>
+                      <option value="gpt-image-2-t2i">Cloud (GPT Image 2)</option>
+                      <option value="grok-text-to-image">Cloud (Grok Imagine)</option>
+                    </optgroup>
+                    {customWorkflows.length > 0 && (
+                      <optgroup label="My Custom Library Workflows">
+                        {customWorkflows.map((cw) => (
+                          <option key={cw.id} value={`custom-${cw.id}`}>{cw.title}</option>
+                        ))}
+                      </optgroup>
+                    )}
+                    {importedTemplates.length > 0 && (
+                      <optgroup label="Imported Templates">
+                        {importedTemplates.map((it) => (
+                          <option key={it.id} value={it.id}>{it.name}</option>
+                        ))}
+                      </optgroup>
+                    )}
+                  </select>
+                </div>
+
+                <div className="flex items-center gap-2">
+                  <input
+                    type="text"
+                    value={characterGenPrompt[character.id] ?? ''}
+                    onChange={(e) => setCharacterGenPrompt((prev) => ({ ...prev, [character.id]: e.target.value }))}
+                    placeholder="cinematic portrait prompt..."
+                    className="flex-1 rounded border border-sf-dark-700 bg-sf-dark-950 px-2.5 py-1 text-xs text-sf-text-secondary outline-none focus:border-sf-accent"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => handleGeneratePortrait(character)}
+                    disabled={activePortraitJob(character.id) || !character.name}
+                    className="flex items-center gap-1 rounded bg-sf-accent px-3 py-1 text-xs font-semibold text-white hover:bg-sf-accent-hover disabled:bg-sf-dark-750 disabled:text-sf-text-muted"
+                  >
+                    {activePortraitJob(character.id) ? (
+                      <>
+                        <Loader2 className="h-3 w-3 animate-spin" />
+                        <span>{activePortraitJob(character.id).progress ?? 0}%</span>
+                      </>
+                    ) : (
+                      <span>Generate</span>
+                    )}
+                  </button>
+                </div>
+
+                {activePortraitJob(character.id) && (
+                  <div className="text-[10px] text-sf-accent font-medium">
+                    Status: {activePortraitJob(character.id).status}...
+                  </div>
+                )}
+              </div>
+
               <div className="mt-3 space-y-3">
                 <ReferencePreview asset={refAsset} />
                 <div>
@@ -1287,6 +1770,90 @@ export default function ShortFilmEasyMode({
                   className="mt-1 w-full resize-none rounded-lg border border-sf-dark-700 bg-sf-dark-950 px-3 py-2 text-xs text-sf-text-primary outline-none focus:border-sf-accent"
                 />
               </div>
+
+              {/* AI Location Reference Generator */}
+              <div className="mt-3 rounded-lg border border-sf-dark-700 bg-sf-dark-950/40 p-3 space-y-2">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-1.5">
+                    <ImageIcon className="h-3.5 w-3.5 text-sf-accent animate-pulse" />
+                    <span className="text-xs font-semibold text-sf-text-primary">AI Location Generator</span>
+                  </div>
+                  
+                  <div className="flex items-center gap-2">
+                    {/* Angle Selector */}
+                    <select
+                      value={locationGenAngle[location.id] || 'heroAssetId'}
+                      onChange={(e) => setLocationGenAngle((prev) => ({ ...prev, [location.id]: e.target.value }))}
+                      className="rounded border border-sf-dark-700 bg-sf-dark-950 px-2 py-0.5 text-[10px] text-sf-text-secondary outline-none focus:border-sf-accent"
+                    >
+                      <option value="heroAssetId">Hero Angle</option>
+                      <option value="wideAssetId">Wide Angle</option>
+                      <option value="reverseAssetId">Reverse Angle</option>
+                      <option value="detailAssetId">Detail Angle</option>
+                    </select>
+
+                    {/* Workflow Selector */}
+                    <select
+                      value={locationGenWorkflow[location.id] || 'z-image-turbo'}
+                      onChange={(e) => setLocationGenWorkflow((prev) => ({ ...prev, [location.id]: e.target.value }))}
+                      className="rounded border border-sf-dark-700 bg-sf-dark-950 px-2 py-0.5 text-[10px] text-sf-text-secondary outline-none focus:border-sf-accent"
+                    >
+                      <optgroup label="Standard Image Workflows">
+                        <option value="z-image-turbo">Local (Z-Image Turbo)</option>
+                        <option value="flux2-text-to-image">Local (Flux 2)</option>
+                        <option value="gpt-image-2-t2i">Cloud (GPT Image 2)</option>
+                        <option value="grok-text-to-image">Cloud (Grok Imagine)</option>
+                      </optgroup>
+                      {customWorkflows.length > 0 && (
+                        <optgroup label="My Custom Library Workflows">
+                          {customWorkflows.map((cw) => (
+                            <option key={cw.id} value={`custom-${cw.id}`}>{cw.title}</option>
+                          ))}
+                        </optgroup>
+                      )}
+                      {importedTemplates.length > 0 && (
+                        <optgroup label="Imported Templates">
+                          {importedTemplates.map((it) => (
+                            <option key={it.id} value={it.id}>{it.name}</option>
+                          ))}
+                        </optgroup>
+                      )}
+                    </select>
+                  </div>
+                </div>
+
+                <div className="flex items-center gap-2">
+                  <input
+                    type="text"
+                    value={locationGenPrompt[location.id] ?? ''}
+                    onChange={(e) => setLocationGenPrompt((prev) => ({ ...prev, [location.id]: e.target.value }))}
+                    placeholder="cinematic location prompt..."
+                    className="flex-1 rounded border border-sf-dark-700 bg-sf-dark-950 px-2.5 py-1 text-xs text-sf-text-secondary outline-none focus:border-sf-accent"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => handleGenerateLocationPortrait(location)}
+                    disabled={activeLocationJob(location.id, locationGenAngle[location.id] || 'heroAssetId') || !location.name}
+                    className="flex items-center gap-1 rounded bg-sf-accent px-3 py-1 text-xs font-semibold text-white hover:bg-sf-accent-hover disabled:bg-sf-dark-750 disabled:text-sf-text-muted"
+                  >
+                    {activeLocationJob(location.id, locationGenAngle[location.id] || 'heroAssetId') ? (
+                      <>
+                        <Loader2 className="h-3 w-3 animate-spin" />
+                        <span>{activeLocationJob(location.id, locationGenAngle[location.id] || 'heroAssetId').progress ?? 0}%</span>
+                      </>
+                    ) : (
+                      <span>Generate</span>
+                    )}
+                  </button>
+                </div>
+
+                {activeLocationJob(location.id, locationGenAngle[location.id] || 'heroAssetId') && (
+                  <div className="text-[10px] text-sf-accent font-medium">
+                    Status: {activeLocationJob(location.id, locationGenAngle[location.id] || 'heroAssetId').status}...
+                  </div>
+                )}
+              </div>
+
               <div className="mt-3 grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
                 {refs.map(([fieldId, label]) => {
                   const asset = imageAssets.find((entry) => entry.id === location[fieldId])
@@ -2113,3 +2680,40 @@ export default function ShortFilmEasyMode({
 function UserPlusIcon() {
   return <Plus className="h-4 w-4" />
 }
+
+function parseSuggestedStoryJson(text) {
+  if (!text) return null
+  const cleaned = String(text)
+    .replace(/^\s*```(?:json)?\s*/i, '')
+    .replace(/\s*```\s*$/, '')
+    .trim()
+  try {
+    const parsed = JSON.parse(cleaned)
+    if (parsed && typeof parsed === 'object') {
+      return {
+        title: String(parsed.title || '').trim(),
+        premise: String(parsed.premise || '').trim(),
+        creativeDirection: String(parsed.creativeDirection || '').trim(),
+        characters: Array.isArray(parsed.characters) ? parsed.characters : [],
+        locations: Array.isArray(parsed.locations) ? parsed.locations : [],
+      }
+    }
+  } catch (error) {
+    console.error('Failed to parse story suggestion JSON:', error, 'Raw text:', text)
+    const match = cleaned.match(/\{[\s\S]*\}/)
+    if (match) {
+      try {
+        const parsed = JSON.parse(match[0])
+        return {
+          title: String(parsed.title || '').trim(),
+          premise: String(parsed.premise || '').trim(),
+          creativeDirection: String(parsed.creativeDirection || '').trim(),
+          characters: Array.isArray(parsed.characters) ? parsed.characters : [],
+          locations: Array.isArray(parsed.locations) ? parsed.locations : [],
+        }
+      } catch (_) {}
+    }
+  }
+  return null
+}
+

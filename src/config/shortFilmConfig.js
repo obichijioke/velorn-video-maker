@@ -90,3 +90,70 @@ export function buildShortFilmVideoPrompt({
   ]
   return parts.map((part) => String(part || '').trim()).filter(Boolean).join('\n')
 }
+
+export function buildShortFilmCharacterPrompt({ name, role, visualNotes } = {}) {
+  const parts = [
+    `A cinematic character portrait of ${name || 'the character'}.`,
+    role ? `Role: ${role}.` : '',
+    visualNotes ? `Appearance: ${visualNotes}` : '',
+    'Cinematic production still, portrait composition, focused framing, detailed natural lighting, high fidelity, 8k resolution, realistic face details.',
+    'Restrained expression, look towards camera.',
+    'No text, captions, watermarks, logo overlays, or grid splits.'
+  ]
+  return parts.map((part) => String(part || '').trim()).filter(Boolean).join('\n')
+}
+
+export function buildShortFilmStorySuggestPrompt(topic = '') {
+  const seedText = String(topic || '').trim()
+  return `You are a creative director and screenplay assistant. Generate a short film concept based on the theme or topic: "${seedText || 'a surprising suspenseful drama or sci-fi vignette'}".
+
+You MUST respond with a single JSON object. Do not include any chat prefix or suffix. Return only a code block with JSON matching this structure:
+{
+  "title": "[Title of the film]",
+  "premise": "[A short one-sentence premise]",
+  "creativeDirection": "[Description of visual style, tone, lighting, and palette]",
+  "characters": [
+    {
+      "name": "[First Character Name]",
+      "slug": "[lowercase_slug_1]",
+      "role": "Lead",
+      "visualNotes": "[Wardrobe, age, expression, styling details]",
+      "voiceNotes": "[Voice characteristics]"
+    },
+    {
+      "name": "[Second Character Name]",
+      "slug": "[lowercase_slug_2]",
+      "role": "Co-lead",
+      "visualNotes": "[Wardrobe, age, expression, styling details]",
+      "voiceNotes": "[Voice characteristics]"
+    }
+  ],
+  "locations": [
+    {
+      "name": "[First Location Name]",
+      "slug": "[location_slug_1]",
+      "description": "[Atmosphere, lighting details, props]"
+    },
+    {
+      "name": "[Second Location Name]",
+      "slug": "[location_slug_2]",
+      "description": "[Atmosphere, lighting details, props]"
+    }
+  ]
+}
+Ensure characters have roles and descriptive visualNotes. Ensure locations have descriptive details. Output ONLY valid JSON.`
+}
+
+export function buildShortFilmLocationPrompt(location, angleLabel = 'Hero') {
+  const parts = [
+    `Establishment shot of location: ${location.name}.`,
+    location.description ? `Setting details: ${location.description}` : '',
+    `Camera angle / framing: ${angleLabel} angle view.`,
+    'Cinematic lighting, high-quality production, establishing atmosphere, detailed environment.',
+    'No people, no characters, empty environment, clean scene.',
+    'No text, captions, watermarks, logo overlays, or grid splits.'
+  ]
+  return parts.map((part) => String(part || '').trim()).filter(Boolean).join('\n')
+}
+
+
