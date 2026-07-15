@@ -136,6 +136,12 @@ const DEFAULT_KEYFRAME_WORKFLOW_OPTIONS = Object.freeze([
     description: 'Cloud keyframes with stronger reference-image and identity consistency.',
   },
   {
+    id: 'z-image-turbo',
+    label: 'Z Image Turbo',
+    runtimeLabel: 'Local',
+    description: 'Local text-to-image using Z Image Turbo. Does not require reference images.',
+  },
+  {
     id: CUSTOM_MUSIC_KEYFRAME_WORKFLOW_ID,
     label: 'Custom Workflow',
     runtimeLabel: 'Advanced',
@@ -2950,15 +2956,36 @@ export default function MusicVideoEasyMode({
                 </button>
               ))}
             </div>
-            <button
-              type="button"
-              onClick={handleQueueKeyframes}
-              disabled={!canQueueKeyframes || isQueuingKeyframes || yoloDependencyCheckInProgress}
-              className="inline-flex items-center justify-center gap-2 rounded-lg bg-sf-accent px-3 py-2 text-xs font-semibold text-white transition-colors hover:bg-sf-accent/90 disabled:cursor-not-allowed disabled:opacity-50"
-            >
-              {isQueuingKeyframes ? <Loader2 className="h-4 w-4 animate-spin" /> : <Wand2 className="h-4 w-4" />}
-              Create Keyframes
-            </button>
+            <div className="flex flex-wrap gap-2 md:justify-end">
+              <button
+                type="button"
+                onClick={handleQueueKeyframes}
+                disabled={!canQueueKeyframes || isQueuingKeyframes || yoloDependencyCheckInProgress}
+                className="inline-flex items-center justify-center gap-2 rounded-lg bg-sf-accent px-3 py-2 text-xs font-semibold text-white transition-colors hover:bg-sf-accent/90 disabled:cursor-not-allowed disabled:opacity-50"
+              >
+                {isQueuingKeyframes ? <Loader2 className="h-4 w-4 animate-spin" /> : <Wand2 className="h-4 w-4" />}
+                Create Keyframes
+              </button>
+              <button
+                type="button"
+                onClick={handleQueueKeyframes}
+                disabled={
+                  !canQueueKeyframes ||
+                  isQueuingKeyframes ||
+                  yoloDependencyCheckInProgress ||
+                  yoloStoryboardReadyCount >= queueVariantCount
+                }
+                className="inline-flex items-center justify-center gap-2 rounded-lg border border-sf-accent/50 bg-sf-accent/10 px-3 py-2 text-xs font-semibold text-sf-accent transition-colors hover:bg-sf-accent/20 disabled:cursor-not-allowed disabled:border-sf-dark-600 disabled:bg-sf-dark-900/60 disabled:text-sf-text-muted"
+                title={
+                  yoloStoryboardReadyCount >= queueVariantCount
+                    ? 'All keyframes are already ready'
+                    : 'Generate only the missing keyframes using the selected model'
+                }
+              >
+                {isQueuingKeyframes ? <Loader2 className="h-4 w-4 animate-spin" /> : <Wand2 className="h-4 w-4" />}
+                Generate Missing Keyframes
+              </button>
+            </div>
           </div>
         </div>
         <div className="mt-3 rounded-lg border border-sf-dark-700 bg-sf-dark-950/60 p-3 text-xs leading-5 text-sf-text-secondary">
@@ -2968,7 +2995,7 @@ export default function MusicVideoEasyMode({
             : ' is used for new or regenerated keyframes.'}
           {selectedKeyframeWorkflowId === 'image-edit' && yoloMusicResolvedCast.length === 0 && (
             <span className="mt-1 block text-amber-200">
-              Qwen Image Edit needs a cast/reference image. Add a person in the People step, or switch to Nano Banana 2 for reference-free keyframes.
+              Qwen Image Edit needs a cast/reference image. Add a person in the People step, or switch to Z Image Turbo, Nano Banana 2, or a Custom Workflow for reference-free keyframes.
             </span>
           )}
           {customKeyframeWorkflowSelected && (

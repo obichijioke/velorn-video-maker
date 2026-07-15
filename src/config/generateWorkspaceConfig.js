@@ -138,6 +138,12 @@ export const YOLO_MUSIC_KEYFRAME_WORKFLOW_OPTIONS = Object.freeze([
     description: 'Cloud keyframes with stronger reference-image and identity consistency.',
   },
   {
+    id: 'z-image-turbo',
+    label: 'Z Image Turbo',
+    runtimeLabel: 'Local',
+    description: 'Local text-to-image using Z Image Turbo. Does not require reference images.',
+  },
+  {
     id: CUSTOM_MUSIC_KEYFRAME_WORKFLOW_ID,
     label: 'Custom Workflow',
     runtimeLabel: 'Advanced',

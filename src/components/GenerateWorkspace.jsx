@@ -10118,7 +10118,8 @@ function GenerateWorkspace({ onOpenWorkflowSetup = null }) {
     const usesQwenMusicStoryboardWorkflow = isYoloMusicMode && effectiveStoryboardWorkflowId === 'image-edit'
     const usesCustomMusicStoryboardWorkflow = isYoloMusicMode && effectiveStoryboardWorkflowId === CUSTOM_MUSIC_KEYFRAME_WORKFLOW_ID
     const usesCustomStoryboardWorkflow = usesCustomMusicStoryboardWorkflow || usesCustomAdStoryboardWorkflow
-    const usesReferenceMusicStoryboardWorkflow = usesQwenMusicStoryboardWorkflow || usesCustomMusicStoryboardWorkflow
+    const usesReferenceMusicStoryboardWorkflow = usesQwenMusicStoryboardWorkflow
+    const usesOptionalReferenceMusicStoryboardWorkflow = usesQwenMusicStoryboardWorkflow || usesCustomMusicStoryboardWorkflow
     const musicImageAssetById = new Map(
       (assets || [])
         .filter((asset) => asset?.type === 'image')
@@ -10214,7 +10215,7 @@ function GenerateWorkspace({ onOpenWorkflowSetup = null }) {
             ? mediumSeed
             : softSeed
       )
-      const qwenMusicReferences = usesReferenceMusicStoryboardWorkflow
+      const qwenMusicReferences = usesOptionalReferenceMusicStoryboardWorkflow
         ? resolveQwenMusicStoryboardReferences(variant)
         : { primaryAssetId: null, secondaryAssetId: null }
       const shouldUseDefaultMusicReference = shouldUseDefaultMusicPerformerReference(variant)
@@ -10228,7 +10229,7 @@ function GenerateWorkspace({ onOpenWorkflowSetup = null }) {
         : []
       const musicReferenceAssetId1 = isYoloMusicMode
         ? (
-          usesReferenceMusicStoryboardWorkflow
+          usesOptionalReferenceMusicStoryboardWorkflow
             ? qwenMusicReferences.primaryAssetId
             : usesNanoBananaMusicOverride
               ? (nanoBananaOverrideAssetIds[0] || null)
@@ -10237,24 +10238,24 @@ function GenerateWorkspace({ onOpenWorkflowSetup = null }) {
         : null
       const musicReferenceAssetId2 = isYoloMusicMode
         ? (
-          usesReferenceMusicStoryboardWorkflow
+          usesOptionalReferenceMusicStoryboardWorkflow
             ? qwenMusicReferences.secondaryAssetId
             : usesNanoBananaMusicOverride
               ? (nanoBananaOverrideAssetIds[1] || null)
             : (variant.resolvedArtistAssetIds?.[1] || null)
         )
         : null
-      const musicInputAsset = usesReferenceMusicStoryboardWorkflow && musicReferenceAssetId1
+      const musicInputAsset = usesOptionalReferenceMusicStoryboardWorkflow && musicReferenceAssetId1
         ? (musicImageAssetById.get(musicReferenceAssetId1) || null)
         : null
       const storyboardInputAsset = usesModelProductStoryboardWorkflow || usesCustomAdStoryboardWorkflow
         ? adStoryboardInputAsset
         : musicInputAsset
       const storyboardReferenceAssetId1 = isYoloMusicMode
-        ? (usesReferenceMusicStoryboardWorkflow ? musicReferenceAssetId2 : musicReferenceAssetId1)
+        ? (usesOptionalReferenceMusicStoryboardWorkflow ? musicReferenceAssetId2 : musicReferenceAssetId1)
         : (effectiveAdProductAsset?.id || null)
       const storyboardReferenceAssetId2 = isYoloMusicMode
-        ? (usesReferenceMusicStoryboardWorkflow ? null : musicReferenceAssetId2)
+        ? (usesOptionalReferenceMusicStoryboardWorkflow ? null : musicReferenceAssetId2)
         : (effectiveAdModelAsset?.id || null)
       const storyboardAssetFieldIds = usesGptImage2UgcStoryboardWorkflow
         ? normalizedStoryboardReferenceAssetIds.slice(0, 3).reduce((acc, assetId, refIndex) => {
