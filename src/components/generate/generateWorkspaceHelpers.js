@@ -742,6 +742,7 @@ export const AD_MODEL_FOLDER_NAMES = {
   'ltx23-i2v': 'LTX 2.3',
   'wan22-i2v': 'WAN 2.2',
   'seedance2-r2v': 'Seedance 2.0',
+  'seedance2-mini-r2v': 'Seedance 2.0 Mini',
   'music-video-shot-ltx23': 'LTX 2.3 Lip Sync',
   'nano-banana-2': 'Nano Banana 2',
   'image-edit-model-product': 'Qwen Image Edit',

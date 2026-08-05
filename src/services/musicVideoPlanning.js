@@ -2,6 +2,7 @@
 // extracted from GenerateWorkspace.jsx (pure functions and constants only).
 import { clampMusicVideoShotLength, computeCoverageGaps, detectTimedLyricsFormat, estimateLyricLineStartSeconds, findLyricLineIndex, findTimedLyricLineByText, formatSecondsAsMMSS, getMusicVideoShotTypeOption, MUSIC_VIDEO_CAST_ROLE_OPTIONS, MUSIC_VIDEO_SHOT_DEFAULTS, parseLyricLines, parseLyricsWithTags, parseTimedLyrics, parseTimeSpecToSeconds, resolveCastMembersFromNameList, resolveMusicVideoShotTypeFromText, splitCastNameList } from '../config/musicVideoShotConfig'
 import useProjectStore from '../stores/projectStore'
+import { extractVisualStyleNotes } from '../utils/musicVisualStyle'
 import { parseStructuredDirectorScript } from '../utils/yoloPlanning'
 import { formatCaptionCuesAsSrt } from './captionComfyTranscription'
 
@@ -28,7 +29,10 @@ export function composeMusicShotVideoPrompt({
     .slice(0, 240) : ''
   const motion = String(motionPromptRaw || '').trim()
   const conceptLine = String(concept || '').trim()
-  const styleLine = String(styleNotes || '').trim()
+  // Music-audio vocabulary never reaches generation prompts (issue #91):
+  // "rap, 90 BPM, male vocal" in a motion prompt invents rapper/DJ visuals
+  // in b-roll. The director-LLM brief still receives the raw field.
+  const styleLine = extractVisualStyleNotes(styleNotes)
   const cameraLine = String(cameraDirection || '').trim()
   const shotSuffix = String(shotTypeOption?.promptSuffix || '').trim()
 
@@ -64,24 +68,29 @@ export function composeMusicShotReferencePrompt({
 }) {
   const keyframe = String(keyframePromptRaw || '').trim()
   const conceptLine = String(concept || '').trim()
-  const styleLine = String(styleNotes || '').trim()
+  // Same guard as the motion composer: only VISUAL style survives into the
+  // still-image prompt (issue #91).
+  const styleLine = extractVisualStyleNotes(styleNotes)
   const cameraLine = String(cameraDirection || '').trim()
   const shotFocus = shotTypeOption?.id === 'b_roll'
-    ? 'Environment / cutaway composition, no performer singing on camera.'
+    ? 'Environment-focused cinematic cutaway.'
     : shotTypeOption?.id === 'performance_wide'
       ? 'Artist visible in a wider framing, natural body posture, readable expression.'
       : 'Artist visible with a readable face, natural performance posture.'
   const continuityFocus = shotTypeOption?.id === 'b_roll'
-    ? 'Maintain consistent environment, lighting, art direction, and key props across adjacent shots.'
+    ? 'Use cohesive environment, lighting, art direction, and key props.'
     : 'Maintain consistent subject identity and wardrobe across the video.'
+  const renderRule = shotTypeOption?.id === 'b_roll'
+    ? 'Create one full-frame cinematic still with one uninterrupted camera view.'
+    : 'Render one cinematic keyframe still, no collage, no split screen, no multiple panels.'
 
   const parts = [
     keyframe,
-    cameraLine ? `Camera setup: ${cameraLine}.` : '',
+    cameraLine ? `${shotTypeOption?.id === 'b_roll' ? 'Viewpoint' : 'Camera setup'}: ${cameraLine}.` : '',
     shotFocus,
     conceptLine ? `Concept: ${conceptLine}.` : '',
     styleLine ? `Style: ${styleLine}.` : '',
-    'Render one cinematic keyframe still, no collage, no split screen, no multiple panels.',
+    renderRule,
     continuityFocus,
   ].filter(Boolean)
   return parts.join(' ')

@@ -952,8 +952,10 @@ export function createGenerationJobRunner(getCtx) {
         job.workflowId === 'ltx23-t2v' ||
         job.workflowId === 'wan22-t2v' ||
         job.workflowId === 'seedance2-t2v' ||
+        job.workflowId === 'seedance2-mini-r2v' ||
         job.workflowId === 'seedance2-flf2v' ||
         job.workflowId === 'seedance2-r2v' ||
+        job.workflowId === 'minimax-h3-r2v' ||
         job.workflowId === TOPAZ_VIDEO_UPSCALE_WORKFLOW_ID
           ? `video/director_${outputToken}`
           : (
@@ -1259,6 +1261,7 @@ export function createGenerationJobRunner(getCtx) {
         modifyNanoBanana2Workflow,
         modifyOpenAIGPTImage2Workflow,
         modifySeedance2Workflow,
+        modifyMinimaxH3ReferenceWorkflow,
         modifySoniloVideoToMusicWorkflow,
         modifyGrokTextToImageWorkflow,
         modifySeedream5LiteImageEditWorkflow,
@@ -1456,6 +1459,8 @@ export function createGenerationJobRunner(getCtx) {
           })
           break
         case 'seedance2-t2v':
+        case 'seedance2-mini-t2v':
+        case 'seedance2-mini-r2v':
         case 'seedance2-flf2v':
         case 'seedance2-r2v': {
           const seedanceAssetFilenames = { ...assetFieldFilenames }
@@ -1470,6 +1475,18 @@ export function createGenerationJobRunner(getCtx) {
             seed: job.seed,
             assetFilenames: seedanceAssetFilenames,
             generateAudio: job.generateAudio !== undefined ? Boolean(job.generateAudio) : true,
+            filenamePrefix: outputPrefix || `video/${job.workflowId}`,
+          })
+          break
+        }
+        case 'minimax-h3-r2v': {
+          modifiedWorkflow = modifyMinimaxH3ReferenceWorkflow(workflowJson, {
+            prompt: job.prompt,
+            width: job.resolution?.width,
+            height: job.resolution?.height,
+            duration: job.duration,
+            seed: job.seed,
+            assetFilenames: assetFieldFilenames,
             filenamePrefix: outputPrefix || `video/${job.workflowId}`,
           })
           break
@@ -1497,7 +1514,9 @@ export function createGenerationJobRunner(getCtx) {
         case CUSTOM_AD_KEYFRAME_WORKFLOW_ID:
         case CUSTOM_SHORT_FILM_KEYFRAME_WORKFLOW_ID:
           modifiedWorkflow = modifyCustomKeyframeWorkflow(workflowJson, {
-            requireInputImage: job.workflowId !== CUSTOM_AD_KEYFRAME_WORKFLOW_ID,
+            requireInputImage: job.workflowId === CUSTOM_MUSIC_KEYFRAME_WORKFLOW_ID
+              ? job?.customWorkflow?.requiresInputImage !== false
+              : job.workflowId === CUSTOM_SHORT_FILM_KEYFRAME_WORKFLOW_ID,
             prompt: job.prompt,
             inputImage: uploadedFilename,
             seed: job.seed,
