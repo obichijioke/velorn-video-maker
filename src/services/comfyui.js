@@ -149,6 +149,9 @@ function findCustomVideoEndpointNodes(workflow) {
 
 const REQUIRED_CUSTOM_KEYFRAME_ENDPOINT_KEYS = ['inputImage', 'prompt', 'outputImage']
 const REQUIRED_CUSTOM_VIDEO_ENDPOINT_KEYS = ['inputImage', 'prompt', 'outputVideo']
+// Prompt-only slots (reference-free b-roll fallback): no input image is ever
+// uploaded, so VELORN_INPUT_IMAGE is forbidden rather than required.
+const REQUIRED_CUSTOM_PROMPT_ONLY_ENDPOINT_KEYS = ['prompt', 'outputImage']
 
 /**
  * Pre-check a UI-format graph (as saved in the personal workflow library)
@@ -156,11 +159,21 @@ const REQUIRED_CUSTOM_VIDEO_ENDPOINT_KEYS = ['inputImage', 'prompt', 'outputVide
  * required markers of validateCustomKeyframeWorkflow /
  * validateCustomVideoWorkflow but reads LiteGraph `node.title`, so it can run
  * without converting the graph to API format first.
+ *
+ * kind: 'keyframe' | 'video' | 'music-keyframe' (inputImage optional — music
+ * custom keyframes may run prompt-only) | 'broll-fallback' (prompt-only
+ * keyframe — inputImage forbidden, reported via `forbidden`).
  */
 export function scanUiWorkflowForCustomEndpoints(uiWorkflow, kind = 'keyframe') {
   const isVideo = kind === 'video'
+  const isPromptOnly = kind === 'broll-fallback'
+  const inputImageOptional = isPromptOnly || kind === 'music-keyframe'
   const config = isVideo ? CUSTOM_VIDEO_ENDPOINTS : CUSTOM_KEYFRAME_ENDPOINTS
-  const requiredKeys = isVideo ? REQUIRED_CUSTOM_VIDEO_ENDPOINT_KEYS : REQUIRED_CUSTOM_KEYFRAME_ENDPOINT_KEYS
+  const requiredKeys = isVideo
+    ? REQUIRED_CUSTOM_VIDEO_ENDPOINT_KEYS
+    : inputImageOptional
+      ? REQUIRED_CUSTOM_PROMPT_ONLY_ENDPOINT_KEYS
+      : REQUIRED_CUSTOM_KEYFRAME_ENDPOINT_KEYS
 
   const titles = []
   const nodeLists = [uiWorkflow?.nodes]
@@ -179,7 +192,8 @@ export function scanUiWorkflowForCustomEndpoints(uiWorkflow, kind = 'keyframe') 
   }
   const missingKeys = requiredKeys.filter((key) => !found[key])
   const missing = missingKeys.map((key) => config[key])
-  return { eligible: missing.length === 0, found, missing, missingKeys }
+  const forbidden = isPromptOnly && found.inputImage ? [config.inputImage] : []
+  return { eligible: missing.length === 0 && forbidden.length === 0, found, missing, missingKeys, forbidden }
 }
 
 function firstWritableInputKey(node, preferredKeys = []) {

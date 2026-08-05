@@ -3045,7 +3045,7 @@ export default function MusicVideoEasyMode({
           )}
           {customKeyframeWorkflowSelected && (
             <CustomWorkflowSlotCard
-              kind="keyframe"
+              kind="music-keyframe"
               workflowName={customKeyframeWorkflowName}
               workflowLoaded={customKeyframeWorkflowLoaded}
               validation={customKeyframeValidation}
@@ -3088,7 +3088,7 @@ export default function MusicVideoEasyMode({
                     </div>
                   )}
                   <CustomWorkflowSlotCard
-                    kind="keyframe"
+                    kind="broll-fallback"
                     workflowName={brollFallbackWorkflowName}
                     workflowLoaded={brollFallbackWorkflowLoaded}
                     validation={brollFallbackValidation}

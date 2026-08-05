@@ -129,12 +129,15 @@ export default function CustomWorkflowLibraryPicker({ kind = 'keyframe', onPick,
                 <span className="min-w-0">
                   <span className="block truncate text-xs text-sf-text-secondary">{entry.title}</span>
                   <span className="mt-0.5 block truncate font-mono text-[9px] text-amber-200/90">
-                    {scan.readError || `Missing: ${scan.missing.join(', ')}`}
+                    {scan.readError || [
+                      scan.missing.length > 0 ? `Missing: ${scan.missing.join(', ')}` : '',
+                      scan.forbidden?.length > 0 ? `Remove: ${scan.forbidden.join(', ')} (this slot runs prompt-only)` : '',
+                    ].filter(Boolean).join(' · ')}
                   </span>
                 </span>
                 <span className="flex shrink-0 items-center gap-1.5">
                   <span className="rounded-full border border-amber-500/40 bg-amber-500/10 px-2 py-0.5 text-[10px] text-amber-200">
-                    Needs titles
+                    {scan.forbidden?.length > 0 && scan.missing.length === 0 ? 'Needs changes' : 'Needs titles'}
                   </span>
                   <button
                     type="button"
