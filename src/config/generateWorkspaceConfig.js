@@ -126,6 +126,25 @@ export const YOLO_MUSIC_PROFILES = Object.freeze({
 
 export const CUSTOM_MUSIC_KEYFRAME_WORKFLOW_ID = 'custom-music-keyframe'
 export const CUSTOM_MUSIC_VIDEO_WORKFLOW_ID = 'custom-music-video'
+// Selector sentinel for the reference-free b-roll fallback slot. Never used as
+// a job workflowId — fallback jobs run as CUSTOM_MUSIC_KEYFRAME_WORKFLOW_ID
+// with the fallback slot's customWorkflow payload.
+export const CUSTOM_MUSIC_BROLL_FALLBACK_WORKFLOW_ID = 'custom-music-broll-fallback'
+
+export const YOLO_MUSIC_BROLL_FALLBACK_WORKFLOW_OPTIONS = Object.freeze([
+  {
+    id: 'z-image-turbo',
+    label: 'Z Image Turbo',
+    runtimeLabel: 'Local',
+    description: 'Default prompt-only image model for b-roll shots that have no cast/reference image.',
+  },
+  {
+    id: CUSTOM_MUSIC_BROLL_FALLBACK_WORKFLOW_ID,
+    label: 'Custom Workflow',
+    runtimeLabel: 'Advanced',
+    description: 'Your own prompt-only ComfyUI workflow. Must not contain a VELORN_INPUT_IMAGE node.',
+  },
+])
 
 export const YOLO_MUSIC_KEYFRAME_WORKFLOW_OPTIONS = Object.freeze([
   {

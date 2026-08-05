@@ -84,6 +84,7 @@ import {
   CUSTOM_AD_KEYFRAME_WORKFLOW_ID,
   CUSTOM_GENERATE_IMAGE_WORKFLOW_ID,
   CUSTOM_GENERATE_VIDEO_WORKFLOW_ID,
+  CUSTOM_MUSIC_BROLL_FALLBACK_WORKFLOW_ID,
   CUSTOM_MUSIC_KEYFRAME_WORKFLOW_ID,
   CUSTOM_MUSIC_VIDEO_WORKFLOW_ID,
   DIRECTOR_MODE_BETA_LABEL,
@@ -531,6 +532,16 @@ function GenerateWorkspace({ onOpenWorkflowSetup = null }) {
   const [yoloMusicCustomKeyframeWorkflow, setYoloMusicCustomKeyframeWorkflow] = useState(() => (
     normalizeCustomKeyframeWorkflow(persistedState?.yoloMusicCustomKeyframeWorkflow)
   ))
+  // Dedicated slot for the reference-free b-roll fallback (prompt-only custom
+  // workflow). Kept separate from yoloMusicCustomKeyframeWorkflow so the main
+  // keyframe engine can itself be a (reference-based) custom workflow.
+  const [yoloMusicBrollFallbackWorkflow, setYoloMusicBrollFallbackWorkflow] = useState(() => (
+    normalizeCustomKeyframeWorkflow(persistedState?.yoloMusicBrollFallbackWorkflow)
+  ))
+  const [yoloMusicBrollFallbackWorkflowId, setYoloMusicBrollFallbackWorkflowId] = useState(() => {
+    const saved = String(persistedState?.yoloMusicBrollFallbackWorkflowId || '').trim()
+    return saved === CUSTOM_MUSIC_BROLL_FALLBACK_WORKFLOW_ID ? saved : 'z-image-turbo'
+  })
   const [yoloMusicCustomVideoWorkflow, setYoloMusicCustomVideoWorkflow] = useState(() => (
     normalizeCustomKeyframeWorkflow(persistedState?.yoloMusicCustomVideoWorkflow)
   ))
@@ -865,6 +876,8 @@ function GenerateWorkspace({ onOpenWorkflowSetup = null }) {
         yoloMusicQualityProfile,
         yoloMusicKeyframeWorkflowId,
         yoloMusicCustomKeyframeWorkflow,
+        yoloMusicBrollFallbackWorkflow,
+        yoloMusicBrollFallbackWorkflowId,
         yoloMusicCustomVideoWorkflow,
         shortFilmCustomKeyframeWorkflow,
         shortFilmCustomVideoWorkflow,
@@ -960,6 +973,8 @@ function GenerateWorkspace({ onOpenWorkflowSetup = null }) {
     yoloMusicQualityProfile,
     yoloMusicKeyframeWorkflowId,
     yoloMusicCustomKeyframeWorkflow,
+    yoloMusicBrollFallbackWorkflow,
+    yoloMusicBrollFallbackWorkflowId,
     yoloMusicCustomVideoWorkflow,
     shortFilmCustomKeyframeWorkflow,
     shortFilmCustomVideoWorkflow,
@@ -1936,6 +1951,92 @@ function GenerateWorkspace({ onOpenWorkflowSetup = null }) {
     }
   }, [])
 
+  // Prompt-only starter for the reference-free b-roll fallback slot: no
+  // VELORN_INPUT_IMAGE (nothing is uploaded for these shots), EmptyImage is a
+  // placeholder the user swaps for their text-to-image pipeline.
+  const createYoloMusicBrollFallbackStarter = useCallback(async () => {
+    const starter = {
+      '1': {
+        class_type: 'PrimitiveStringMultiline',
+        inputs: {
+          value: 'Velorn will inject the b-roll keyframe prompt here.',
+        },
+        _meta: {
+          title: 'VELORN_PROMPT',
+        },
+      },
+      '2': {
+        class_type: 'PrimitiveInt',
+        inputs: {
+          value: 0,
+        },
+        _meta: {
+          title: 'VELORN_SEED',
+        },
+      },
+      '3': {
+        class_type: 'PrimitiveInt',
+        inputs: {
+          value: 1280,
+        },
+        _meta: {
+          title: 'VELORN_WIDTH',
+        },
+      },
+      '4': {
+        class_type: 'PrimitiveInt',
+        inputs: {
+          value: 720,
+        },
+        _meta: {
+          title: 'VELORN_HEIGHT',
+        },
+      },
+      '5': {
+        class_type: 'EmptyImage',
+        inputs: {
+          width: ['3', 0],
+          height: ['4', 0],
+          batch_size: 1,
+          color: 0,
+        },
+        _meta: {
+          title: 'Velorn Placeholder (replace with your text-to-image pipeline)',
+        },
+      },
+      '6': {
+        class_type: 'ImageScale',
+        inputs: {
+          image: ['5', 0],
+          upscale_method: 'lanczos',
+          width: ['3', 0],
+          height: ['4', 0],
+          crop: 'center',
+        },
+        _meta: {
+          title: 'Velorn Output Resize',
+        },
+      },
+      '7': {
+        class_type: 'SaveImage',
+        inputs: {
+          images: ['6', 0],
+          filename_prefix: 'image/custom_broll_fallback_starter',
+        },
+        _meta: {
+          title: 'VELORN_OUTPUT_IMAGE',
+        },
+      },
+    }
+    const validation = validateCustomKeyframeWorkflow(starter, { requireInputImage: false, forbidInputImage: true })
+    return {
+      name: 'Velorn b-roll fallback starter',
+      workflow: starter,
+      jsonText: JSON.stringify(starter, null, 2),
+      validation,
+    }
+  }, [])
+
   const createYoloAdCustomKeyframeStarter = useCallback(async () => {
     const starter = {
       '1': {
@@ -2608,6 +2709,122 @@ function GenerateWorkspace({ onOpenWorkflowSetup = null }) {
     addComfyLog('status', 'Cleared custom keyframe workflow.')
   }, [addComfyLog])
 
+  const handleImportYoloMusicBrollFallbackWorkflow = useCallback(async () => {
+    setCustomWorkflowBridgeTarget('music-broll-fallback')
+    const readBrowserFile = () => new Promise((resolve) => {
+      const input = document.createElement('input')
+      input.type = 'file'
+      input.accept = 'application/json,.json'
+      input.onchange = async () => {
+        const file = input.files?.[0] || null
+        if (!file) {
+          resolve(null)
+          return
+        }
+        const text = await file.text()
+        resolve({ name: file.name, text })
+      }
+      input.click()
+    })
+
+    try {
+      let selected = null
+      if (isElectron() && window.electronAPI?.selectFile && window.electronAPI?.readFile) {
+        const filePath = await window.electronAPI.selectFile({
+          title: 'Select prompt-only ComfyUI b-roll fallback workflow JSON',
+          filters: [
+            { name: 'ComfyUI Workflow JSON', extensions: ['json'] },
+            { name: 'All Files', extensions: ['*'] },
+          ],
+        })
+        if (!filePath) return
+        const readResult = await window.electronAPI.readFile(filePath, { encoding: 'utf8' })
+        if (!readResult?.success) throw new Error(readResult?.error || 'Could not read workflow JSON')
+        selected = {
+          name: String(filePath).split(/[\\/]/).pop() || 'Custom workflow',
+          text: readResult.data,
+        }
+      } else {
+        selected = await readBrowserFile()
+        if (!selected) return
+      }
+
+      const workflow = JSON.parse(selected.text)
+      const validation = validateCustomKeyframeWorkflow(workflow, { requireInputImage: false, forbidInputImage: true })
+      setYoloMusicBrollFallbackWorkflow({
+        name: selected.name || 'Custom workflow',
+        jsonText: JSON.stringify(workflow, null, 2),
+        updatedAt: Date.now(),
+      })
+      setYoloMusicBrollFallbackWorkflowId(CUSTOM_MUSIC_BROLL_FALLBACK_WORKFLOW_ID)
+      setFormError(validation.ok ? null : validation.message)
+      addComfyLog(validation.ok ? 'ok' : 'warning', validation.ok
+        ? `Loaded custom b-roll fallback workflow: ${selected.name || 'Custom workflow'}`
+        : `B-roll fallback workflow loaded but is not ready: ${validation.message}`)
+    } catch (error) {
+      const message = error?.message || 'Could not import custom workflow'
+      setFormError(message)
+      addComfyLog('error', message)
+    }
+  }, [addComfyLog])
+
+  const handleOpenYoloMusicBrollFallbackWorkflowInComfyUi = useCallback(async () => {
+    try {
+      setCustomWorkflowBridgeTarget('music-broll-fallback')
+      const hasLoadedWorkflow = Boolean(String(yoloMusicBrollFallbackWorkflow?.jsonText || '').trim())
+      let workflow = null
+      let label = ''
+      let starterLoaded = false
+
+      if (hasLoadedWorkflow) {
+        workflow = JSON.parse(yoloMusicBrollFallbackWorkflow.jsonText || '')
+        label = yoloMusicBrollFallbackWorkflow.name || 'Custom b-roll fallback workflow'
+      } else {
+        const starter = await createYoloMusicBrollFallbackStarter()
+        workflow = starter.workflow
+        label = starter.name
+        starterLoaded = true
+        setYoloMusicBrollFallbackWorkflow({
+          name: starter.name,
+          jsonText: starter.jsonText,
+          updatedAt: Date.now(),
+        })
+        setYoloMusicBrollFallbackWorkflowId(CUSTOM_MUSIC_BROLL_FALLBACK_WORKFLOW_ID)
+      }
+
+      const validation = validateCustomKeyframeWorkflow(workflow, { requireInputImage: false, forbidInputImage: true })
+      if (!validation.ok) {
+        setFormError(validation.message)
+        addComfyLog('warning', `B-roll fallback workflow is not ready: ${validation.message}`)
+        return
+      }
+
+      const result = await openApiWorkflowInComfyUi(workflow, { label })
+      if (result.success) {
+        setFormError(null)
+        addComfyLog('info', result.hint || `${starterLoaded ? 'Loaded the starter and opened' : 'Opened'} ${label} in the embedded ComfyUI tab.`)
+        return
+      }
+
+      setFormError(result.error || 'Could not open custom workflow in ComfyUI.')
+      addComfyLog('error', result.error || 'Could not open custom workflow in ComfyUI.')
+    } catch (error) {
+      const message = error?.message || 'Could not open custom workflow in ComfyUI.'
+      setFormError(message)
+      addComfyLog('error', message)
+    }
+  }, [
+    addComfyLog,
+    createYoloMusicBrollFallbackStarter,
+    yoloMusicBrollFallbackWorkflow,
+  ])
+
+  const handleClearYoloMusicBrollFallbackWorkflow = useCallback(() => {
+    setYoloMusicBrollFallbackWorkflow({ ...EMPTY_CUSTOM_KEYFRAME_WORKFLOW })
+    setFormError(null)
+    addComfyLog('status', 'Cleared custom b-roll fallback workflow.')
+  }, [addComfyLog])
+
   const handleImportYoloMusicCustomVideoWorkflow = useCallback(async () => {
     setCustomWorkflowBridgeTarget('music-video')
     const readBrowserFile = () => new Promise((resolve) => {
@@ -2727,14 +2944,15 @@ function GenerateWorkspace({ onOpenWorkflowSetup = null }) {
 
   const handleUseYoloMusicLibraryWorkflow = useCallback(async (libraryId, kind = 'keyframe') => {
     const isVideo = kind === 'video'
-    setCustomWorkflowBridgeTarget(isVideo ? 'music-video' : 'music-keyframe')
+    const isBrollFallback = kind === 'broll-fallback'
+    setCustomWorkflowBridgeTarget(isVideo ? 'music-video' : isBrollFallback ? 'music-broll-fallback' : 'music-keyframe')
     try {
       const converted = await convertCustomLibraryWorkflowToApi(libraryId)
       if (!converted?.success) throw new Error(converted?.error || 'Could not convert the saved workflow.')
 
       const validation = isVideo
         ? validateCustomVideoWorkflow(converted.apiWorkflow)
-        : validateCustomKeyframeWorkflow(converted.apiWorkflow, { requireInputImage: false })
+        : validateCustomKeyframeWorkflow(converted.apiWorkflow, { requireInputImage: false, forbidInputImage: isBrollFallback })
       const record = {
         name: converted.title || 'Saved workflow',
         jsonText: JSON.stringify(converted.apiWorkflow, null, 2),
@@ -2743,13 +2961,16 @@ function GenerateWorkspace({ onOpenWorkflowSetup = null }) {
       if (isVideo) {
         setYoloMusicCustomVideoWorkflow(record)
         setYoloMusicVideoWorkflowId(CUSTOM_MUSIC_VIDEO_WORKFLOW_ID)
+      } else if (isBrollFallback) {
+        setYoloMusicBrollFallbackWorkflow(record)
+        setYoloMusicBrollFallbackWorkflowId(CUSTOM_MUSIC_BROLL_FALLBACK_WORKFLOW_ID)
       } else {
         setYoloMusicCustomKeyframeWorkflow(record)
         setYoloMusicKeyframeWorkflowId(CUSTOM_MUSIC_KEYFRAME_WORKFLOW_ID)
       }
       setFormError(validation.ok ? null : validation.message)
       addComfyLog(validation.ok ? 'ok' : 'warning', validation.ok
-        ? `Loaded saved workflow into the custom ${isVideo ? 'video' : 'keyframe'} slot: ${record.name}`
+        ? `Loaded saved workflow into the custom ${isVideo ? 'video' : isBrollFallback ? 'b-roll fallback' : 'keyframe'} slot: ${record.name}`
         : `Saved workflow "${record.name}" loaded but is not ready: ${validation.message}`)
       return { success: true }
     } catch (error) {
@@ -2974,6 +3195,7 @@ function GenerateWorkspace({ onOpenWorkflowSetup = null }) {
 
   useEffect(() => {
     const keyframeCustom = String(yoloMusicKeyframeWorkflowId || '').trim() === CUSTOM_MUSIC_KEYFRAME_WORKFLOW_ID
+    const brollFallbackCustom = String(yoloMusicBrollFallbackWorkflowId || '').trim() === CUSTOM_MUSIC_BROLL_FALLBACK_WORKFLOW_ID
     const videoCustom = String(yoloMusicVideoWorkflowId || '').trim() === CUSTOM_MUSIC_VIDEO_WORKFLOW_ID
     const shortFilmCustom = (
       String(shortFilmKeyframeWorkflowSelection || '').trim() === CUSTOM_SHORT_FILM_KEYFRAME_WORKFLOW_ID
@@ -2984,9 +3206,9 @@ function GenerateWorkspace({ onOpenWorkflowSetup = null }) {
       String(workflowId || '').trim() === CUSTOM_GENERATE_IMAGE_WORKFLOW_ID
       || String(workflowId || '').trim() === CUSTOM_GENERATE_VIDEO_WORKFLOW_ID
     )
-    if (!keyframeCustom && !videoCustom && !shortFilmCustom && !adCustom && !generateCustom) return
+    if (!keyframeCustom && !brollFallbackCustom && !videoCustom && !shortFilmCustom && !adCustom && !generateCustom) return
     void handleCheckYoloMusicCustomKeyframeBridge({ silent: true })
-  }, [handleCheckYoloMusicCustomKeyframeBridge, shortFilmKeyframeWorkflowSelection, shortFilmVideoWorkflowSelection, workflowId, yoloAdCustomKeyframeWorkflow, yoloMusicKeyframeWorkflowId, yoloMusicVideoWorkflowId])
+  }, [handleCheckYoloMusicCustomKeyframeBridge, shortFilmKeyframeWorkflowSelection, shortFilmVideoWorkflowSelection, workflowId, yoloAdCustomKeyframeWorkflow, yoloMusicBrollFallbackWorkflowId, yoloMusicKeyframeWorkflowId, yoloMusicVideoWorkflowId])
 
   useEffect(() => {
     const handleBridgeMessage = (event) => {
@@ -3000,13 +3222,13 @@ function GenerateWorkspace({ onOpenWorkflowSetup = null }) {
 
       try {
         const name = String(data.name || '').trim() || 'ComfyUI current graph'
-        const target = ['music-video', 'ad-keyframe', 'generate-image', 'generate-video', 'short-film-keyframe', 'short-film-video'].includes(customWorkflowBridgeTarget)
+        const target = ['music-video', 'ad-keyframe', 'generate-image', 'generate-video', 'short-film-keyframe', 'short-film-video', 'music-broll-fallback'].includes(customWorkflowBridgeTarget)
           ? customWorkflowBridgeTarget
           : 'music-keyframe'
         const isVideoTarget = target === 'music-video' || target === 'generate-video' || target === 'short-film-video'
         const validation = isVideoTarget
           ? validateCustomVideoWorkflow(workflow, { requireInputImage: target === 'music-video' || target === 'short-film-video' })
-          : validateCustomKeyframeWorkflow(workflow, { requireInputImage: target === 'short-film-keyframe' })
+          : validateCustomKeyframeWorkflow(workflow, { requireInputImage: target === 'short-film-keyframe', forbidInputImage: target === 'music-broll-fallback' })
         if (target === 'short-film-video') {
           setShortFilmCustomVideoWorkflow({
             name,
@@ -3048,6 +3270,13 @@ function GenerateWorkspace({ onOpenWorkflowSetup = null }) {
             jsonText: JSON.stringify(workflow, null, 2),
             updatedAt: Date.now(),
           })
+        } else if (target === 'music-broll-fallback') {
+          setYoloMusicBrollFallbackWorkflow({
+            name,
+            jsonText: JSON.stringify(workflow, null, 2),
+            updatedAt: Date.now(),
+          })
+          setYoloMusicBrollFallbackWorkflowId(CUSTOM_MUSIC_BROLL_FALLBACK_WORKFLOW_ID)
         } else {
           setYoloMusicCustomKeyframeWorkflow({
             name,
@@ -3061,6 +3290,8 @@ function GenerateWorkspace({ onOpenWorkflowSetup = null }) {
           ? 'video'
           : target === 'music-keyframe'
             ? 'keyframe'
+            : target === 'music-broll-fallback'
+              ? 'b-roll fallback keyframe'
             : target === 'short-film-video'
               ? 'short film video'
               : target === 'short-film-keyframe'
@@ -3735,6 +3966,29 @@ function GenerateWorkspace({ onOpenWorkflowSetup = null }) {
       }
     }
   }, [yoloMusicCustomKeyframeWorkflow])
+  const yoloMusicBrollFallbackValidation = useMemo(() => {
+    const text = String(yoloMusicBrollFallbackWorkflow?.jsonText || '').trim()
+    if (!text) {
+      return {
+        ok: false,
+        missing: [],
+        warnings: [],
+        endpoints: {},
+        message: 'No custom b-roll fallback workflow loaded yet.',
+      }
+    }
+    try {
+      return validateCustomKeyframeWorkflow(JSON.parse(text), { requireInputImage: false, forbidInputImage: true })
+    } catch (error) {
+      return {
+        ok: false,
+        missing: ['workflow_json'],
+        warnings: [],
+        endpoints: {},
+        message: error?.message || 'Workflow JSON could not be parsed.',
+      }
+    }
+  }, [yoloMusicBrollFallbackWorkflow])
   const yoloMusicCustomVideoValidation = useMemo(() => {
     const text = String(yoloMusicCustomVideoWorkflow?.jsonText || '').trim()
     if (!text) {
@@ -8018,10 +8272,15 @@ function GenerateWorkspace({ onOpenWorkflowSetup = null }) {
       return { primaryAssetId, secondaryAssetId }
     }
     let variantsForJobs = variantsToQueue
-    const fallbackWorkflowId = 'z-image-turbo'
+    const usesCustomBrollFallback = isYoloMusicMode
+      && String(yoloMusicBrollFallbackWorkflowId || '').trim() === CUSTOM_MUSIC_BROLL_FALLBACK_WORKFLOW_ID
+    const fallbackWorkflowId = usesCustomBrollFallback ? CUSTOM_MUSIC_KEYFRAME_WORKFLOW_ID : 'z-image-turbo'
+    const fallbackSlotName = String(yoloMusicBrollFallbackWorkflow?.name || '').trim() || 'Custom b-roll fallback workflow'
+    const fallbackWorkflowName = usesCustomBrollFallback ? fallbackSlotName : 'local Z-Image Turbo'
     const fallbackVariantKeys = new Set()
     let skippedPerformerReferenceCount = 0
     let skippedFallbackUnavailableCount = 0
+    let fallbackUnavailableMessage = ''
     if (usesReferenceMusicStoryboardWorkflow) {
       const missingReferenceVariants = variantsToQueue.filter((variant) => (
         !resolveQwenMusicStoryboardReferences(variant).primaryAssetId
@@ -8040,11 +8299,19 @@ function GenerateWorkspace({ onOpenWorkflowSetup = null }) {
       }
     }
     if (fallbackVariantKeys.size > 0) {
-      const fallbackDepsOk = await validateDependenciesForQueue(
-        [fallbackWorkflowId],
-        `${sourceLabel} prompt-only b-roll fallback`
-      )
-      if (!fallbackDepsOk) {
+      let fallbackOk = true
+      if (usesCustomBrollFallback) {
+        fallbackOk = Boolean(yoloMusicBrollFallbackValidation?.ok)
+        if (!fallbackOk) {
+          fallbackUnavailableMessage = yoloMusicBrollFallbackValidation?.message || 'The custom b-roll fallback workflow is not ready.'
+        }
+      } else {
+        fallbackOk = await validateDependenciesForQueue(
+          [fallbackWorkflowId],
+          `${sourceLabel} prompt-only b-roll fallback`
+        )
+      }
+      if (!fallbackOk) {
         skippedFallbackUnavailableCount = fallbackVariantKeys.size
         variantsForJobs = variantsForJobs.filter((variant) => !fallbackVariantKeys.has(variant.key))
         fallbackVariantKeys.clear()
@@ -8056,7 +8323,9 @@ function GenerateWorkspace({ onOpenWorkflowSetup = null }) {
         : (getWorkflowDisplayLabel(effectiveStoryboardWorkflowId) || effectiveStoryboardWorkflowId)
       setFormError(
         skippedFallbackUnavailableCount > 0
-          ? `${selectedWorkflowName} keyframes need an input image, and the local Z-Image Turbo prompt-only b-roll fallback is not available. Check its Workflow Setup requirements.`
+          ? (usesCustomBrollFallback
+              ? `${selectedWorkflowName} keyframes need an input image, and the ${fallbackWorkflowName} b-roll fallback is not ready: ${fallbackUnavailableMessage}`
+              : `${selectedWorkflowName} keyframes need an input image, and the local Z-Image Turbo prompt-only b-roll fallback is not available. Check its Workflow Setup requirements.`)
           : `${selectedWorkflowName} keyframes need an input image. No queueable shots have a usable cast/reference image.`
       )
       return 0
@@ -8071,7 +8340,7 @@ function GenerateWorkspace({ onOpenWorkflowSetup = null }) {
         title: 'Mixed keyframe workflows',
         message: [
           `${selectedWorkflowCount} keyframe${selectedWorkflowCount === 1 ? '' : 's'} will use ${selectedWorkflowName}.`,
-          `${fallbackVariantKeys.size} reference-free b-roll keyframe${fallbackVariantKeys.size === 1 ? '' : 's'} will use local Z-Image Turbo because ${selectedWorkflowName} needs an input image.`,
+          `${fallbackVariantKeys.size} reference-free b-roll keyframe${fallbackVariantKeys.size === 1 ? '' : 's'} will use ${fallbackWorkflowName} because ${selectedWorkflowName} needs an input image.`,
           skippedPerformerReferenceCount > 0
             ? `${skippedPerformerReferenceCount} performer shot${skippedPerformerReferenceCount === 1 ? '' : 's'} without a cast/reference image will be skipped.`
             : '',
@@ -8178,7 +8447,7 @@ function GenerateWorkspace({ onOpenWorkflowSetup = null }) {
         category: 'image',
         workflowId: jobWorkflowId,
         workflowLabel: usesPromptOnlyFallback
-          ? `${DIRECTOR_MODE_BETA_LABEL} ${yoloModeLabel} Keyframe (Z-Image Turbo b-roll fallback)`
+          ? `${DIRECTOR_MODE_BETA_LABEL} ${yoloModeLabel} Keyframe (${usesCustomBrollFallback ? `${fallbackSlotName} b-roll fallback` : 'Z-Image Turbo b-roll fallback'})`
           : usesCustomStoryboardWorkflow
           ? `${DIRECTOR_MODE_BETA_LABEL} ${yoloModeLabel} Keyframe (${usesCustomAdStoryboardWorkflow ? (yoloAdCustomKeyframeWorkflow?.name || 'Custom Workflow') : (yoloMusicCustomKeyframeWorkflow?.name || 'Custom Workflow')})`
           : `${DIRECTOR_MODE_BETA_LABEL} ${yoloModeLabel} Keyframe (${effectiveStoryboardWorkflowId})`,
@@ -8193,11 +8462,21 @@ function GenerateWorkspace({ onOpenWorkflowSetup = null }) {
         // Music mode routes resolved cast refs from Artist: overrides and
         // lyric [Name] tags. Qwen uses the first cast image as the primary
         // edit input, so only additional cast images go into reference slots.
-        referenceAssetId1: storyboardReferenceAssetId1,
-        referenceAssetId2: storyboardReferenceAssetId2,
+        // Fallback jobs are prompt-only: variants can carry dangling
+        // resolvedArtistAssetIds, so never hand them reference slots.
+        referenceAssetId1: usesPromptOnlyFallback ? null : storyboardReferenceAssetId1,
+        referenceAssetId2: usesPromptOnlyFallback ? null : storyboardReferenceAssetId2,
         ...(Object.keys(storyboardAssetFieldIds).length > 0 ? { assetFieldIds: storyboardAssetFieldIds } : {}),
         directorLabel: yoloQueueNameLabel,
-        customWorkflow: usesCustomStoryboardWorkflow && !usesPromptOnlyFallback
+        customWorkflow: usesPromptOnlyFallback
+          ? (usesCustomBrollFallback
+              ? {
+                  name: fallbackSlotName,
+                  jsonText: yoloMusicBrollFallbackWorkflow?.jsonText || '',
+                  requiresInputImage: false,
+                }
+              : null)
+          : usesCustomStoryboardWorkflow
           ? {
               name: usesCustomAdStoryboardWorkflow
                 ? (yoloAdCustomKeyframeWorkflow?.name || 'Custom Workflow')
@@ -8236,6 +8515,7 @@ function GenerateWorkspace({ onOpenWorkflowSetup = null }) {
           storyboardWorkflowId: jobWorkflowId,
           requestedStoryboardWorkflowId: usesPromptOnlyFallback ? effectiveStoryboardWorkflowId : null,
           storyboardFallbackReason: usesPromptOnlyFallback ? 'reference-free-broll' : null,
+          storyboardFallbackWorkflowName: usesPromptOnlyFallback && usesCustomBrollFallback ? fallbackSlotName : null,
         },
       })
     })
@@ -8258,7 +8538,9 @@ function GenerateWorkspace({ onOpenWorkflowSetup = null }) {
     if (skippedFallbackUnavailableCount > 0) {
       addComfyLog(
         'warning',
-        `${skippedFallbackUnavailableCount} reference-free b-roll keyframe${skippedFallbackUnavailableCount === 1 ? '' : 's'} skipped because the local Z-Image Turbo fallback is not available.`
+        usesCustomBrollFallback
+          ? `${skippedFallbackUnavailableCount} reference-free b-roll keyframe${skippedFallbackUnavailableCount === 1 ? '' : 's'} skipped because the ${fallbackWorkflowName} fallback is not ready: ${fallbackUnavailableMessage}`
+          : `${skippedFallbackUnavailableCount} reference-free b-roll keyframe${skippedFallbackUnavailableCount === 1 ? '' : 's'} skipped because the local Z-Image Turbo fallback is not available.`
       )
     }
     return jobs.length
@@ -8282,6 +8564,9 @@ function GenerateWorkspace({ onOpenWorkflowSetup = null }) {
     effectiveImageResolution.width,
     yoloMusicArtistAsset,
     yoloMusicArtistAsset?.id,
+    yoloMusicBrollFallbackValidation,
+    yoloMusicBrollFallbackWorkflow,
+    yoloMusicBrollFallbackWorkflowId,
     yoloMusicCustomKeyframeWorkflow,
     yoloMusicCustomKeyframeValidation,
     yoloMusicResolvedCast,
@@ -8530,6 +8815,11 @@ function GenerateWorkspace({ onOpenWorkflowSetup = null }) {
     const customWorkflowNeedsInput = selectedWorkflowId === CUSTOM_MUSIC_KEYFRAME_WORKFLOW_ID
       && Boolean(yoloMusicCustomKeyframeValidation?.endpoints?.inputImage)
     const selectedWorkflowNeedsInput = selectedWorkflowId === 'image-edit' || customWorkflowNeedsInput
+    const usesCustomBrollFallback = String(yoloMusicBrollFallbackWorkflowId || '').trim() === CUSTOM_MUSIC_BROLL_FALLBACK_WORKFLOW_ID
+    const brollFallbackJobWorkflowId = usesCustomBrollFallback ? CUSTOM_MUSIC_KEYFRAME_WORKFLOW_ID : 'z-image-turbo'
+    const brollFallbackWorkflowName = usesCustomBrollFallback
+      ? (String(yoloMusicBrollFallbackWorkflow?.name || '').trim() || 'Custom b-roll fallback workflow')
+      : (getWorkflowDisplayLabel('z-image-turbo') || 'Z Image Turbo')
     const summarizeAsset = (asset) => asset ? {
       id: asset.id,
       name: asset.name || '',
@@ -8565,7 +8855,7 @@ function GenerateWorkspace({ onOpenWorkflowSetup = null }) {
       ])
       const missingRequiredReference = selectedWorkflowNeedsInput && !primaryReferenceAssetId
       const usesPromptOnlyFallback = missingRequiredReference && !needsPerformerReference
-      const expectedWorkflowId = usesPromptOnlyFallback ? 'z-image-turbo' : selectedWorkflowId
+      const expectedWorkflowId = usesPromptOnlyFallback ? brollFallbackJobWorkflowId : selectedWorkflowId
       const blockedReason = missingRequiredReference && needsPerformerReference
         ? `${selectedWorkflowLabel} needs a cast/reference image for this performance shot.`
         : ''
@@ -8595,7 +8885,9 @@ function GenerateWorkspace({ onOpenWorkflowSetup = null }) {
         selectedWorkflowId,
         selectedWorkflowLabel,
         expectedWorkflowId,
-        expectedWorkflowLabel: getWorkflowDisplayLabel(expectedWorkflowId) || expectedWorkflowId,
+        expectedWorkflowLabel: usesPromptOnlyFallback
+          ? brollFallbackWorkflowName
+          : (getWorkflowDisplayLabel(expectedWorkflowId) || expectedWorkflowId),
         routingReason: usesPromptOnlyFallback ? 'reference-free-broll' : '',
         referenceAssetId: primaryReferenceAssetId,
         prompt: usesPromptOnlyFallback
@@ -8628,6 +8920,16 @@ function GenerateWorkspace({ onOpenWorkflowSetup = null }) {
           || 'The selected custom keyframe workflow is not ready.'
       )
     }
+    if (
+      usesCustomBrollFallback
+      && !yoloMusicBrollFallbackValidation?.ok
+      && variantReports.some((variant) => variant.routingReason === 'reference-free-broll')
+    ) {
+      blockedReasons.push(
+        yoloMusicBrollFallbackValidation?.message
+          || 'The custom b-roll fallback workflow is not ready.'
+      )
+    }
     for (const variant of variantReports) {
       if (variant.blockedReason) blockedReasons.push(variant.blockedReason)
       if (variant.activeJob) blockedReasons.push(`${variant.key} is already ${variant.activeJob.status}.`)
@@ -8641,6 +8943,8 @@ function GenerateWorkspace({ onOpenWorkflowSetup = null }) {
       imagePrompt: String(shot.imageBeat || shot.beat || shot.referenceImagePrompt || ''),
       selectedWorkflowId,
       selectedWorkflowLabel,
+      brollFallbackWorkflowId: yoloMusicBrollFallbackWorkflowId,
+      brollFallbackWorkflowName,
       resolution: {
         width: Number(effectiveImageResolution?.width) || null,
         height: Number(effectiveImageResolution?.height) || null,
@@ -8662,6 +8966,9 @@ function GenerateWorkspace({ onOpenWorkflowSetup = null }) {
     yoloActivePlan,
     yoloActivePlanIsStale,
     yoloMusicArtistAsset,
+    yoloMusicBrollFallbackValidation,
+    yoloMusicBrollFallbackWorkflow,
+    yoloMusicBrollFallbackWorkflowId,
     yoloMusicCustomKeyframeValidation,
     yoloMusicResolvedCast,
     yoloStoryboardAssetMap,
@@ -13108,6 +13415,13 @@ function GenerateWorkspace({ onOpenWorkflowSetup = null }) {
                     handleImportYoloMusicCustomKeyframeWorkflow={handleImportYoloMusicCustomKeyframeWorkflow}
                     handleOpenYoloMusicCustomKeyframeWorkflowInComfyUi={handleOpenYoloMusicCustomKeyframeWorkflowInComfyUi}
                     handleClearYoloMusicCustomKeyframeWorkflow={handleClearYoloMusicCustomKeyframeWorkflow}
+                    yoloMusicBrollFallbackWorkflowId={yoloMusicBrollFallbackWorkflowId}
+                    setYoloMusicBrollFallbackWorkflowId={setYoloMusicBrollFallbackWorkflowId}
+                    yoloMusicBrollFallbackWorkflow={yoloMusicBrollFallbackWorkflow}
+                    yoloMusicBrollFallbackValidation={yoloMusicBrollFallbackValidation}
+                    handleImportYoloMusicBrollFallbackWorkflow={handleImportYoloMusicBrollFallbackWorkflow}
+                    handleOpenYoloMusicBrollFallbackWorkflowInComfyUi={handleOpenYoloMusicBrollFallbackWorkflowInComfyUi}
+                    handleClearYoloMusicBrollFallbackWorkflow={handleClearYoloMusicBrollFallbackWorkflow}
                     customKeyframeBridgeStatus={yoloMusicCustomKeyframeBridgeStatus}
                     customKeyframeBridgeBusy={yoloMusicCustomKeyframeBridgeBusy}
                     handleInstallYoloMusicCustomKeyframeBridge={handleInstallYoloMusicCustomKeyframeBridge}

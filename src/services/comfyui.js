@@ -328,6 +328,7 @@ export function validateCustomKeyframeWorkflow(workflow, options = {}) {
     requireInputImage = true,
     requirePrompt = true,
     validateOptionalEndpoints = true,
+    forbidInputImage = false,
   } = options || {}
   if (!workflow || typeof workflow !== 'object' || Array.isArray(workflow)) {
     return {
@@ -342,11 +343,14 @@ export function validateCustomKeyframeWorkflow(workflow, options = {}) {
   const endpoints = findCustomKeyframeEndpointNodes(workflow)
   const missing = []
   const warnings = []
-  if (requireInputImage && !endpoints.inputImage) missing.push(CUSTOM_KEYFRAME_ENDPOINTS.inputImage)
+  if (requireInputImage && !forbidInputImage && !endpoints.inputImage) missing.push(CUSTOM_KEYFRAME_ENDPOINTS.inputImage)
   if (requirePrompt && !endpoints.prompt) missing.push(CUSTOM_KEYFRAME_ENDPOINTS.prompt)
   if (!endpoints.outputImage) missing.push(CUSTOM_KEYFRAME_ENDPOINTS.outputImage)
   const blocking = [...missing]
 
+  if (forbidInputImage && endpoints.inputImage) {
+    blocking.push(`${CUSTOM_KEYFRAME_ENDPOINTS.inputImage} must be removed — this workflow runs prompt-only and no image will be uploaded`)
+  }
   if (endpoints.inputImage && endpoints.inputImage.node?.class_type !== 'LoadImage') {
     blocking.push(`${CUSTOM_KEYFRAME_ENDPOINTS.inputImage} must be a LoadImage node`)
   }
