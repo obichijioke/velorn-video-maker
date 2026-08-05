@@ -18,6 +18,19 @@ function sanitizeMonitorJob(job = {}) {
     elapsedMs: Number(job.elapsedMs) || null,
     resultAssetIds: Array.isArray(job.resultAssetIds) ? job.resultAssetIds.filter(Boolean).slice(0, 12) : [],
     restoredFromLedger: Boolean(job.restoredFromLedger),
+    // Short-film job correlation metadata so agent tools can map jobs to shots,
+    // dialogue lines, and character/location references.
+    shortFilm: job.shortFilm && typeof job.shortFilm === 'object'
+      ? {
+          kind: String(job.shortFilm.kind || ''),
+          title: String(job.shortFilm.title || ''),
+          shotId: String(job.shortFilm.shotId || ''),
+          dialogueId: String(job.shortFilm.dialogueId || ''),
+          characterId: String(job.shortFilm.characterId || ''),
+          locationId: String(job.shortFilm.locationId || ''),
+          angleField: String(job.shortFilm.angleField || ''),
+        }
+      : null,
   }
 }
 

@@ -16,12 +16,24 @@ import {
 } from 'lucide-react'
 import lmstudio from '../services/lmstudio'
 import { getAgentToolInstructions, runAgentTool } from '../services/agentTools'
+import {
+  AGENT_ACCEPTED_STORAGE_KEY as ACCEPTED_STORAGE_KEY,
+  AGENT_MODEL_STORAGE_KEY as MODEL_STORAGE_KEY,
+  AI_PROVIDER_SETTINGS_CHANGED_EVENT,
+  cleanAssistantText,
+  getStoredAgentEndpoint,
+  openAiProviderSettings,
+  formatToolResultForChat,
+  makeMessage,
+  normalizeModelName,
+  normalizeModelState,
+  parseAgentToolCalls,
+  safeJsonParse,
+  shouldUseToolSummary,
+  summarizeToolResult,
+} from '../services/agentChatShared'
 
-const ACCEPTED_STORAGE_KEY = 'velorn-agent-disclaimer-accepted'
 const CHAT_STORAGE_KEY = 'velorn-agent-chat-history'
-const MODEL_STORAGE_KEY = 'velorn-agent-selected-model'
-const ENDPOINT_STORAGE_KEY = 'velorn-agent-endpoint'
-const DEFAULT_ENDPOINT = 'http://localhost:1234'
 
 const BASE_AGENT_PROMPT = `You are Velorn Agent, an AI assistant built into Velorn.
 
@@ -30,145 +42,6 @@ You help the user inspect and operate the open Velorn project using the Velorn t
 Speak like a friendly creative assistant, not like a developer console. Default to short answers: 1-3 sentences unless the user asks for details. Put the direct answer first. When the user asks a question that needs project context, use read tools first. When the user asks you to modify the project, prefer previewOnly true first unless the user clearly asks you to apply the change. If a tool changes the project, tell the user exactly what changed and what to verify.
 
 Never reveal chain-of-thought, hidden reasoning, analysis channels, XML-like channel tags, or developer notes. Do not write <channel>thought, <channel>analysis, <think>, or similar text. Never show raw JSON unless the user asks for it. Never claim you inspected visuals unless you used inspect_timeline_frame or inspect_timeline_range. Never claim you changed the timeline unless a tool result confirms it.`
-
-function makeMessage(role, content, extra = {}) {
-  return {
-    id: `${Date.now()}-${Math.random().toString(36).slice(2)}`,
-    role,
-    content,
-    createdAt: new Date().toISOString(),
-    ...extra,
-  }
-}
-
-function safeJsonParse(value, fallback = null) {
-  try {
-    return JSON.parse(value)
-  } catch {
-    return fallback
-  }
-}
-
-function normalizeModelName(model) {
-  if (!model) return ''
-  return model.id || model.model || model.name || model.path || ''
-}
-
-function normalizeModelState(model) {
-  if (!model) return ''
-  return model.state || model.status || ''
-}
-
-function sanitizeToolResult(value) {
-  const seen = new WeakSet()
-  return JSON.parse(JSON.stringify(value, (key, rawValue) => {
-    const lowerKey = String(key || '').toLowerCase()
-    if (
-      lowerKey.includes('base64') ||
-      lowerKey.includes('dataurl') ||
-      lowerKey.includes('imagedata') ||
-      lowerKey === 'data'
-    ) {
-      if (typeof rawValue === 'string' && rawValue.length > 500) {
-        return `[${rawValue.length} chars omitted]`
-      }
-    }
-    if (typeof rawValue === 'string' && rawValue.length > 8000) {
-      return `${rawValue.slice(0, 8000)}... [truncated]`
-    }
-    if (rawValue && typeof rawValue === 'object') {
-      if (seen.has(rawValue)) return '[circular]'
-      seen.add(rawValue)
-    }
-    return rawValue
-  }))
-}
-
-function formatToolResultForChat(toolName, result, summary = '') {
-  const sanitized = sanitizeToolResult(result)
-  return [
-    `Velorn tool result for ${toolName}:`,
-    summary ? `Summary: ${summary}` : '',
-    `Technical result JSON:\n${JSON.stringify(sanitized, null, 2)}`,
-  ].filter(Boolean).join('\n')
-}
-
-function parseAgentToolCalls(text) {
-  const calls = []
-  const blockPattern = /```(?:velorn-tool|velorn_tool)\s*([\s\S]*?)```/gi
-  let match
-  while ((match = blockPattern.exec(text || '')) !== null) {
-    const body = match[1].trim()
-    const parsed = safeJsonParse(body)
-    const items = Array.isArray(parsed) ? parsed : [parsed]
-    items.filter(Boolean).forEach((item) => {
-      const tool = item.tool || item.name
-      if (!tool) return
-      calls.push({
-        tool,
-        arguments: item.arguments || item.args || {},
-      })
-    })
-  }
-  return calls
-}
-
-function cleanAssistantText(text) {
-  let cleaned = String(text || '')
-  cleaned = cleaned.replace(/```(?:velorn-tool|velorn_tool)\s*[\s\S]*?```/gi, '')
-  cleaned = cleaned.replace(/<think>[\s\S]*?<\/think>/gi, '')
-  cleaned = cleaned.replace(/<\|(?:analysis|thought|reasoning)\|>[\s\S]*?(?=<\|(?:final|answer|assistant)\|>|$)/gi, '')
-  cleaned = cleaned.replace(/<\|(?:final|answer|assistant)\|>/gi, '')
-  cleaned = cleaned.replace(/<\|channel\>\s*(?:thought|analysis|reasoning)[\s\S]*?(?=<\|channel\>\s*(?:final|answer|assistant)|$)/gi, '')
-  cleaned = cleaned.replace(/<\|channel\>\s*(?:final|answer|assistant)\s*/gi, '')
-  cleaned = cleaned.replace(/<\|?\/?channel\|?>/gi, '')
-  cleaned = cleaned.replace(/<channel>\s*(?:thought|analysis|reasoning)[\s\S]*?(?=<channel>\s*(?:final|answer|assistant)|$)/gi, '')
-  cleaned = cleaned.replace(/<channel>\s*(?:final|answer|assistant)\s*/gi, '')
-  cleaned = cleaned.replace(/<\/?channel[^>]*>/gi, '')
-  cleaned = cleaned.replace(/Velorn tool result for [\s\S]*$/gi, '')
-  cleaned = cleaned.replace(/^\s*(?:tool call|tool use)\s*:?.*$/gim, '')
-  cleaned = cleaned.replace(/^\s*\d+\.\s*\*\*Tool Call\*\*[\s\S]*$/gim, '')
-  cleaned = cleaned.replace(/^\s*["']?velorn-tool["']?\s*$/gim, '')
-  cleaned = cleaned.replace(/^\s*["']?tool["']?\s*:\s*["'][^"']+["'].*$/gim, '')
-  cleaned = cleaned.replace(/^\s*["']?arguments["']?\s*:\s*\{.*$/gim, '')
-  cleaned = cleaned.replace(/^\s*(?:I should|I need to|The user is asking|The user asked|I have the result|The summary states|I will state|We need to).*$/gim, '')
-  cleaned = cleaned.replace(/\n{3,}/g, '\n\n')
-  return cleaned.trim()
-}
-
-function summarizeToolResult(toolName, result) {
-  if (!result || typeof result !== 'object') return `Ran ${toolName}.`
-  if (toolName === 'analyze_timeline' && result.counts) {
-    const total = result.counts.clips ?? 0
-    const active = result.counts.activeClips ?? Math.max(0, total - (result.counts.disabledClips || 0))
-    const disabled = result.counts.disabledClips ?? 0
-    return `There are ${active} active clips on the active timeline (${total} total, ${disabled} disabled).`
-  }
-  if (toolName === 'get_timeline' && result.timeline) {
-    const timeline = result.timeline
-    const total = timeline.clipCount ?? timeline.clips?.length ?? 0
-    const active = timeline.activeClipCount ?? total
-    return `The active timeline "${timeline.name || 'Untitled'}" has ${active} active clips (${total} total).`
-  }
-  if (toolName === 'find_timeline_items') {
-    return `Found ${result.count ?? result.items?.length ?? 0} matching item(s).`
-  }
-  if (toolName === 'get_project' && result.project) {
-    return `Project loaded: ${result.project.name || 'Untitled'}${result.currentTimeline ? `, active timeline ${result.currentTimeline.name}` : ''}.`
-  }
-  if (result.previewOnly) return `Preview ready for ${toolName}; nothing was applied yet.`
-  if (result.created || result.updated || result.success) return `${toolName} completed.`
-  return `Ran ${toolName}.`
-}
-
-function shouldUseToolSummary(response) {
-  const text = String(response || '').trim()
-  if (!text) return true
-  if (text.length > 900) return true
-  if (/```|<channel>|<think>|Velorn tool result|Technical result JSON/i.test(text)) return true
-  if (/"tool"\s*:|\"arguments\"\s*:|^\s*\{[\s\S]*\}\s*$/m.test(text)) return true
-  return false
-}
 
 function toLlmMessages(messages, extraSystem = '') {
   const systemContent = [
@@ -218,13 +91,7 @@ function AgentWorkspace() {
     }
   })
   const [acceptChecked, setAcceptChecked] = useState(false)
-  const [endpoint, setEndpoint] = useState(() => {
-    try {
-      return localStorage.getItem(ENDPOINT_STORAGE_KEY) || DEFAULT_ENDPOINT
-    } catch {
-      return DEFAULT_ENDPOINT
-    }
-  })
+  const [endpoint, setEndpoint] = useState(() => getStoredAgentEndpoint())
   const [isConnected, setIsConnected] = useState(false)
   const [isCheckingConnection, setIsCheckingConnection] = useState(false)
   const [isLoadingModels, setIsLoadingModels] = useState(false)
@@ -258,12 +125,14 @@ function AgentWorkspace() {
 
   useEffect(() => {
     lmstudio.setBaseUrl(endpoint)
-    try {
-      localStorage.setItem(ENDPOINT_STORAGE_KEY, endpoint)
-    } catch {
-      // ignore localStorage write failures
-    }
   }, [endpoint])
+
+  // The endpoint is edited in Settings -> AI Providers; follow changes live.
+  useEffect(() => {
+    const handler = () => setEndpoint(getStoredAgentEndpoint())
+    window.addEventListener(AI_PROVIDER_SETTINGS_CHANGED_EVENT, handler)
+    return () => window.removeEventListener(AI_PROVIDER_SETTINGS_CHANGED_EVENT, handler)
+  }, [])
 
   useEffect(() => {
     try {
@@ -554,12 +423,17 @@ function AgentWorkspace() {
               OpenAI-compatible endpoint
             </label>
             <div className="mb-3 flex gap-2">
-              <input
-                value={endpoint}
-                onChange={(event) => setEndpoint(event.target.value)}
-                className="min-w-0 flex-1 rounded border border-sf-dark-600 bg-sf-dark-950 px-2 py-1.5 text-xs outline-none focus:border-sf-accent"
-                spellCheck={false}
-              />
+              <div className="min-w-0 flex-1 truncate rounded border border-sf-dark-600 bg-sf-dark-950 px-2 py-1.5 text-xs text-sf-text-secondary">
+                {endpoint}
+              </div>
+              <button
+                type="button"
+                onClick={openAiProviderSettings}
+                title="Edit the endpoint in Settings → AI Providers"
+                className="inline-flex items-center gap-1 rounded border border-sf-dark-600 px-2 py-1.5 text-xs text-sf-text-secondary hover:border-sf-accent hover:text-sf-text-primary"
+              >
+                Change
+              </button>
               <button
                 type="button"
                 onClick={checkConnection}

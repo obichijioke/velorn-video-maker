@@ -37,6 +37,8 @@ import useProjectStore from '../stores/projectStore'
 import useTimelineStore from '../stores/timelineStore'
 import useGenerationMonitorStore from '../stores/generationMonitorStore'
 import { useFrameForAIStore } from '../stores/frameForAIStore'
+import { useShortFilmStore } from '../stores/shortFilmStore'
+import { registerShortFilmHandlers } from '../services/shortFilmDirectorBridge'
 import { BUILTIN_WORKFLOW_PATHS } from '../config/workflowRegistry'
 import { comfyui, validateCustomKeyframeWorkflow, validateCustomVideoWorkflow } from '../services/comfyui'
 import { convertCustomLibraryWorkflowToApi } from '../services/customWorkflowLibrary'
@@ -149,3212 +151,26 @@ import {
 import { TOPAZ_VIDEO_UPSCALE_WORKFLOW_ID } from '../config/topazVideoUpscaleConfig'
 import {
   buildShortFilmVideoPrompt,
+  CUSTOM_SHORT_FILM_KEYFRAME_WORKFLOW_ID,
+  CUSTOM_SHORT_FILM_VIDEO_WORKFLOW_ID,
   ELEVENLABS_TTS_WORKFLOW_ID,
   SHORT_FILM_DIALOGUE_VIDEO_WORKFLOW_ID,
   SHORT_FILM_KEYFRAME_WORKFLOW_OPTIONS,
   SHORT_FILM_VIDEO_WORKFLOW_ID,
+  SHORT_FILM_VIDEO_WORKFLOW_OPTIONS,
+  SHORT_FILM_TIMELINE_ASSEMBLY_MODE,
+  SHORT_FILM_PICTURE_TRACK_NAME,
+  SHORT_FILM_NARRATION_TRACK_NAME,
+  SHORT_FILM_SFX_TRACK_NAME,
+  getShortFilmVoTrackName,
 } from '../config/shortFilmConfig'
 
-const CATEGORY_ICONS = { video: Video, image: ImageIcon, audio: Music }
-const STORYBOARD_REFERENCE_WORKFLOW_IDS = new Set([
-  'image-edit',
-  'nano-banana-2',
-  'nano-banana-pro',
-  GPT_IMAGE_2_UGC_KEYFRAME_WORKFLOW_ID,
-  CUSTOM_AD_KEYFRAME_WORKFLOW_ID,
-  'image-edit-model-product',
-  'seedream-5-lite-image-edit',
-])
-const DIRECTOR_SUBTABS = [
-  {
-    id: 'setup',
-    label: '1. Setup',
-    helper: 'Step 1: Structure, Quality, and Set References.',
-  },
-  {
-    id: 'plan-script',
-    label: '2. Script',
-    helper: 'Step 2: define script/lyrics, then build your plan.',
-  },
-  {
-    id: 'scene-shot',
-    label: '3. Keyframes',
-    helper: 'Step 3: review shots and create keyframe images.',
-  },
-  {
-    id: 'video-pass',
-    label: '4. Videos',
-    helper: 'Step 4: create videos from keyframe images.',
-  },
-]
-
-const EMPTY_CUSTOM_KEYFRAME_WORKFLOW = Object.freeze({
-  name: '',
-  jsonText: '',
-  updatedAt: 0,
-})
-
-const COMFYSTUDIO_BRIDGE_SOURCE = 'comfystudio-comfyui-bridge'
-const EMPTY_COMFYSTUDIO_BRIDGE_STATUS = Object.freeze({
-  state: 'unknown',
-  installed: false,
-  version: '',
-  expectedVersion: '',
-  targetDir: '',
-  comfyRootPath: '',
-  customNodesPath: '',
-  message: 'Bridge status has not been checked yet.',
-  error: '',
-  restartRequired: false,
-})
-
-function normalizeTemplateSearchText(value) {
-  return String(value || '')
-    .trim()
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, ' ')
-    .replace(/\s+/g, ' ')
-    .trim()
-}
-
-function compactTemplateSearchText(value) {
-  return normalizeTemplateSearchText(value).replace(/\s+/g, '')
-}
-
-function scoreTemplateMatch(template, query) {
-  const normalizedQuery = normalizeTemplateSearchText(query)
-  const compactQuery = compactTemplateSearchText(query)
-  if (!normalizedQuery && !compactQuery) return 0
-
-  const normalizedName = normalizeTemplateSearchText(template?.name)
-  const normalizedTitle = normalizeTemplateSearchText(template?.title)
-  const normalizedCategory = normalizeTemplateSearchText(template?.categoryLabel)
-  const normalizedTags = normalizeTemplateSearchText((template?.tags || []).join(' '))
-  const normalizedModels = normalizeTemplateSearchText((template?.models || []).join(' '))
-  const haystack = [normalizedName, normalizedTitle, normalizedCategory, normalizedTags, normalizedModels]
-    .filter(Boolean)
-    .join(' ')
-  const compactName = compactTemplateSearchText(template?.name)
-  const compactTitle = compactTemplateSearchText(template?.title)
-  const compactHaystack = compactTemplateSearchText(haystack)
-
-  if (normalizedName === normalizedQuery || normalizedTitle === normalizedQuery) return 1000
-  if (compactName === compactQuery || compactTitle === compactQuery) return 950
-  if (normalizedName.includes(normalizedQuery) || normalizedTitle.includes(normalizedQuery)) return 800
-  if (compactName.includes(compactQuery) || compactTitle.includes(compactQuery)) return 760
-
-  const tokens = normalizedQuery.split(' ').filter(Boolean)
-  if (tokens.length > 0) {
-    const matched = tokens.filter((token) => haystack.includes(token) || compactHaystack.includes(token)).length
-    if (matched === tokens.length) return 600 + matched
-    if (matched > 0) return 250 + matched
-  }
-
-  return 0
-}
-
-function resolveComfyTemplateFromCatalog(templates = [], query = '') {
-  const scored = templates
-    .map((template) => ({ template, score: scoreTemplateMatch(template, query) }))
-    .filter((entry) => entry.score > 0)
-    .sort((a, b) => b.score - a.score || (b.template?.usage || 0) - (a.template?.usage || 0))
-  return scored[0]?.template || null
-}
-
-function normalizeCustomKeyframeWorkflow(value) {
-  if (!value || typeof value !== 'object') return { ...EMPTY_CUSTOM_KEYFRAME_WORKFLOW }
-  return {
-    name: String(value.name || '').trim(),
-    jsonText: String(value.jsonText || ''),
-    updatedAt: Number(value.updatedAt) || 0,
-  }
-}
-
-function normalizeComfyStudioBridgeStatus(value) {
-  if (!value || typeof value !== 'object') return { ...EMPTY_COMFYSTUDIO_BRIDGE_STATUS }
-  const state = String(value.state || (value.installed ? 'installed' : 'not_installed') || 'unknown').trim()
-  return {
-    ...EMPTY_COMFYSTUDIO_BRIDGE_STATUS,
-    ...value,
-    state: state || 'unknown',
-    installed: Boolean(value.installed),
-    version: String(value.version || ''),
-    expectedVersion: String(value.expectedVersion || ''),
-    targetDir: String(value.targetDir || ''),
-    comfyRootPath: String(value.comfyRootPath || ''),
-    customNodesPath: String(value.customNodesPath || ''),
-    message: String(value.message || value.error || EMPTY_COMFYSTUDIO_BRIDGE_STATUS.message),
-    error: String(value.error || ''),
-    restartRequired: Boolean(value.restartRequired),
-  }
-}
-
-const SINGLE_VIDEO_WORKFLOW_IDS = new Set([
-  'wan22-i2v',
-  'ltx23-i2v',
-  'ltx23-ia2v',
-  SHORT_FILM_DIALOGUE_VIDEO_WORKFLOW_ID,
-  'frame-interpolation',
-  'kling-o3-i2v',
-  'grok-video-i2v',
-  'vidu-q2-i2v',
-  MUSIC_VIDEO_SHOT_WORKFLOW_ID,
-  CUSTOM_MUSIC_VIDEO_WORKFLOW_ID,
-  CUSTOM_GENERATE_VIDEO_WORKFLOW_ID,
-])
-
-const WORKFLOW_RUNTIME_GROUPS = Object.freeze({
-  local: Object.freeze({
-    id: 'local',
-    label: 'Local',
-    helper: 'Runs on your GPU through local ComfyUI.',
-  }),
-  cloud: Object.freeze({
-    id: 'cloud',
-    label: 'Cloud',
-    helper: 'Uses ComfyUI partner-node credits.',
-  }),
-})
-
-function isSingleVideoWorkflowId(workflowId = '') {
-  return SINGLE_VIDEO_WORKFLOW_IDS.has(String(workflowId || '').trim())
-}
-
-const YOLO_AD_STAGE_TIER_OPTIONS = Object.freeze({
-  local: Object.freeze([
-    { id: 'low', label: 'Low VRAM' },
-    { id: 'quality', label: 'Quality' },
-  ]),
-  cloud: Object.freeze([
-    { id: 'low', label: 'Low Cost' },
-    { id: 'quality', label: 'Quality' },
-  ]),
-})
-
-const DIRECTOR_VIDEO_FPS_OPTIONS = Object.freeze([24, 25, 30])
-const IMAGE_RESOLUTION_PRESET_GROUPS = Object.freeze({
-  standard: Object.freeze([
-    { id: 'landscape_720', label: '720p Landscape', width: 1280, height: 720 },
-    { id: 'landscape_1080', label: '1080p Landscape', width: 1920, height: 1080 },
-    { id: 'portrait_720', label: '720p Portrait', width: 720, height: 1280 },
-    { id: 'portrait_1080', label: '1080p Portrait', width: 1080, height: 1920 },
-    { id: 'square_1k', label: 'Square 1K', width: 1024, height: 1024 },
-  ]),
-  enhanced: Object.freeze([
-    { id: 'landscape_720', label: '720p Landscape', width: 1280, height: 720 },
-    { id: 'landscape_1080', label: '1080p Landscape', width: 1920, height: 1080 },
-    { id: 'portrait_720', label: '720p Portrait', width: 720, height: 1280 },
-    { id: 'portrait_1080', label: '1080p Portrait', width: 1080, height: 1920 },
-    { id: 'square_1k', label: 'Square 1K', width: 1024, height: 1024 },
-    { id: 'square_2k', label: 'Square 2K', width: 2048, height: 2048 },
-  ]),
-  gptImage2: Object.freeze([
-    { id: 'landscape_4k', label: '4K Landscape', width: 3840, height: 2160 },
-    { id: 'landscape_2k', label: '2K Landscape', width: 2048, height: 1152 },
-    { id: 'landscape_3x2', label: '3:2 Landscape', width: 1536, height: 1024 },
-    { id: 'square_1k', label: 'Square 1K', width: 1024, height: 1024 },
-    { id: 'square_2k', label: 'Square 2K', width: 2048, height: 2048 },
-    { id: 'portrait_2x3', label: '2:3 Portrait', width: 1024, height: 1536 },
-    { id: 'portrait_2k', label: '2K Portrait', width: 1152, height: 2048 },
-    { id: 'portrait_4k', label: '4K Portrait', width: 2160, height: 3840 },
-  ]),
-})
-
-const DIRECTOR_SCRIPT_TEMPLATE = `Scene 1: Neon Arrival
-Scene context: Futuristic transit terminal, blue and coral neon, reflective black tile, premium cinematic sneaker ad.
-
-Shot 1:
-Ad beat: hook
-Product mode: hero
-Talent mode: lifestyle model
-Shot type: Wide shot
-Keyframe prompt: Wide shot of the model stepping through sliding glass doors into a futuristic transit terminal, blue and coral neon reflecting across glossy black tile, coral-and-cream sneaker clearly visible.
-Motion prompt: Starting from this exact keyframe, the model takes 2 confident steps forward while neon reflections slide across the floor. Keep the sneaker, outfit, and terminal lighting consistent.
-Camera: Gentle backward tracking shot
-Text overlay: Step into the future.
-Duration: 3
-
-Shot 2:
-Ad beat: demo
-Product mode: macro detail
-Talent mode: none
-Shot type: Close-up
-Keyframe prompt: Close-up of the sneaker landing on reflective black tile, sharp product detail, dramatic neon reflections, premium commercial lighting.
-Motion prompt: Starting from this exact close-up, the foot lands fully and rolls forward slightly while reflections shimmer across the tile surface.
-Camera: Locked close-up with subtle micro push-in
-Duration: 2
-
-Shot 3:
-Ad beat: end card
-Product mode: packaging
-Talent mode: none
-Shot type: Locked packshot
-Keyframe prompt: Clean hero product packshot on reflective black tile with neon edge light and generous negative space.
-Motion prompt: Hold steady for a clean final brand impression.
-Camera: Locked packshot
-End card: ComfySneak, FutureStep Runner, Shop now, comfysneak.example
-Duration: 3`
-
-const GENERATION_QUEUE_STORAGE_KEY = 'generate-workspace-generation-queue'
-const PERSISTED_GENERATION_QUEUE_LIMIT = 100
-const RECOVERABLE_JOB_STATUSES = new Set(['queued', 'uploading', 'configuring', 'queuing', 'running', 'saving', 'paused'])
-
-async function copyTextToClipboard(text) {
-  if (navigator?.clipboard?.writeText) {
-    await navigator.clipboard.writeText(text)
-    return
-  }
-  const textarea = document.createElement('textarea')
-  textarea.value = String(text || '')
-  textarea.style.position = 'fixed'
-  textarea.style.opacity = '0'
-  document.body.appendChild(textarea)
-  textarea.focus()
-  textarea.select()
-  document.execCommand('copy')
-  document.body.removeChild(textarea)
-}
-
-function buildGenerationErrorTroubleshootingHints(errorText = '') {
-  const text = String(errorText || '')
-  const lower = text.toLowerCase()
-  const hints = []
-
-  const looksLikeQwenAsr = (
-    lower.includes('unifiedasrtranscribenode')
-    || lower.includes('qwen3asr')
-    || lower.includes('tts-audio-suite')
-    || lower.includes('caption transcription')
-  )
-
-  if (looksLikeQwenAsr) {
-    hints.push('This reached the Caption Transcription (Qwen ASR) workflow and failed inside ComfyUI, not inside the Music Video planner.')
-    hints.push('Open the bundled caption_qwen_asr_transcription.json workflow in ComfyUI and run it there to debug the local Python/node/model environment.')
-  }
-
-  if (lower.includes('check_model_inputs') && lower.includes('missing 1 required positional argument')) {
-    hints.push('The check_model_inputs error points to a Qwen3-ASR / transformers compatibility problem in the ComfyUI Python environment.')
-  }
-
-  if (lower.includes('node') && lower.includes('not found')) {
-    hints.push('If this happened after installing nodes, restart ComfyUI and re-check Workflow Setup so ComfyUI reloads the new node classes.')
-  }
-
-  return hints
-}
-
-function buildGenerationErrorClipboardText({
-  errorText = '',
-  hints = [],
-  workflow = null,
-  generationMode = '',
-} = {}) {
-  const lines = [
-    'Velorn error report',
-    `Timestamp: ${new Date().toISOString()}`,
-  ]
-
-  if (workflow?.id || workflow?.label) {
-    lines.push(`Workflow: ${workflow?.label || workflow?.id} (${workflow?.id || 'unknown'})`)
-  }
-  if (generationMode) lines.push(`Mode: ${generationMode}`)
-
-  lines.push('', 'Error:', String(errorText || '').trim() || '(empty)')
-
-  if (Array.isArray(hints) && hints.length > 0) {
-    lines.push('', 'Troubleshooting hints:')
-    for (const hint of hints) lines.push(`- ${hint}`)
-  }
-
-  return lines.join('\n')
-}
-
-function formatCountLabel(count, singular, plural = `${singular}s`) {
-  const value = Number(count) || 0
-  return `${value} ${value === 1 ? singular : plural}`
-}
-
-function formatCreditsValue(value) {
-  const numeric = Number(value)
-  if (!Number.isFinite(numeric)) return 'Unknown'
-  return new Intl.NumberFormat('en-US', { maximumFractionDigits: 2 }).format(numeric)
-}
-
-const COMFY_CREDITS_PER_USD = 211
-
-function formatUsdValue(value) {
-  const numeric = Number(value)
-  if (!Number.isFinite(numeric)) return 'Unknown'
-  return new Intl.NumberFormat('en-US', {
-    style: 'currency',
-    currency: 'USD',
-    minimumFractionDigits: 2,
-    maximumFractionDigits: 3,
-  }).format(numeric)
-}
-
-function formatUsdRangeFromCredits(estimatedCredits, multiplier = 1) {
-  if (!estimatedCredits || typeof estimatedCredits !== 'object') return 'Unknown'
-  const min = Number(estimatedCredits.min)
-  const max = Number(estimatedCredits.max)
-  if (!Number.isFinite(min) || !Number.isFinite(max)) return 'Unknown'
-  const scaledMin = min * Math.max(0, Number(multiplier) || 0)
-  const scaledMax = max * Math.max(0, Number(multiplier) || 0)
-  const usdMin = scaledMin / COMFY_CREDITS_PER_USD
-  const usdMax = scaledMax / COMFY_CREDITS_PER_USD
-  if (Math.abs(usdMax - usdMin) < 1e-9) return `~${formatUsdValue(usdMin)}`
-  return `~${formatUsdValue(usdMin)}-${formatUsdValue(usdMax)}`
-}
-
-function formatCreditsRange(estimatedCredits, multiplier = 1) {
-  if (!estimatedCredits || typeof estimatedCredits !== 'object') return 'Unknown'
-  const min = Number(estimatedCredits.min)
-  const max = Number(estimatedCredits.max)
-  if (!Number.isFinite(min) || !Number.isFinite(max)) return 'Unknown'
-  const scaledMin = min * Math.max(0, Number(multiplier) || 0)
-  const scaledMax = max * Math.max(0, Number(multiplier) || 0)
-  if (Math.abs(scaledMax - scaledMin) < 1e-9) return `${formatCreditsValue(scaledMin)} credits`
-  return `${formatCreditsValue(scaledMin)}-${formatCreditsValue(scaledMax)} credits`
-}
-
-function summarizeBlockingDependency(checkResult) {
-  const workflowLabel = checkResult?.pack?.displayName
-    || getWorkflowDisplayLabel(checkResult?.workflowId)
-    || String(checkResult?.workflowId || 'workflow')
-
-  const issues = []
-  if ((checkResult?.missingNodes?.length || 0) > 0) {
-    issues.push(formatCountLabel(checkResult.missingNodes.length, 'node'))
-  }
-  if ((checkResult?.missingModels?.length || 0) > 0) {
-    issues.push(formatCountLabel(checkResult.missingModels.length, 'model'))
-  }
-  if (checkResult?.missingAuth) {
-    issues.push('API key')
-  }
-  return `${workflowLabel} (${issues.join(', ') || 'requirements missing'})`
-}
-
-function buildDependencyResultMap(results = []) {
-  const byWorkflow = {}
-  for (const result of results) {
-    const workflow = String(result?.workflowId || '').trim()
-    if (!workflow) continue
-    byWorkflow[workflow] = result
-  }
-  return byWorkflow
-}
-
-function getDependencyAggregateStatus(results = []) {
-  if (!Array.isArray(results) || results.length === 0) return 'idle'
-  if (results.some((result) => result?.hasPack && result?.hasBlockingIssues)) return 'missing'
-  if (results.some((result) => result?.status === 'error')) return 'error'
-  if (results.some((result) => result?.status === 'partial')) return 'partial'
-  if (results.some((result) => result?.status === 'no-pack')) return 'no-pack'
-  return 'ready'
-}
-
-function ensureAssetFolderPath(pathSegments = []) {
-  const segments = (Array.isArray(pathSegments) ? pathSegments : [])
-    .map((segment) => String(segment || '').trim())
-    .filter(Boolean)
-
-  if (segments.length === 0) return null
-
-  let parentId = null
-  for (const segment of segments) {
-    const { folders = [], addFolder } = useAssetsStore.getState()
-    if (typeof addFolder !== 'function') return parentId
-
-    const segmentKey = segment.toLowerCase()
-    let folder = folders.find((entry) => {
-      const entryParentId = entry?.parentId || null
-      const entryName = String(entry?.name || '').trim().toLowerCase()
-      return entryParentId === parentId && entryName === segmentKey
-    })
-
-    if (!folder) {
-      folder = addFolder({ name: segment, parentId })
-    }
-
-    parentId = folder?.id || parentId
-  }
-
-  return parentId
-}
-
-function normalizeProjectHandleKey(handle) {
-  if (!handle) return ''
-  if (typeof handle === 'string') {
-    return handle.replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase()
-  }
-  return handle
-}
-
-function areProjectHandlesSame(a, b) {
-  if (!a || !b) return false
-  const keyA = normalizeProjectHandleKey(a)
-  const keyB = normalizeProjectHandleKey(b)
-  return keyA === keyB
-}
-
-function snapshotGenerationAsset(asset) {
-  if (!asset) return null
-  return {
-    id: asset.id,
-    name: asset.name,
-    type: asset.type,
-    url: asset.url,
-    path: asset.path,
-    absolutePath: asset.absolutePath,
-    isImported: asset.isImported,
-    mimeType: asset.mimeType,
-  }
-}
-
-function sanitizeProjectOriginForStorage(originProject) {
-  if (!originProject) return null
-  const path = typeof originProject.path === 'string'
-    ? originProject.path
-    : (typeof originProject.handle === 'string' ? originProject.handle : null)
-  return {
-    name: originProject.name || '',
-    path,
-    handle: path,
-    created: originProject.created || null,
-  }
-}
-
-function sanitizeAssetSnapshotForStorage(asset) {
-  if (!asset) return null
-  return {
-    id: asset.id || null,
-    name: asset.name || '',
-    type: asset.type || '',
-    path: asset.path || null,
-    absolutePath: asset.absolutePath || null,
-    url: asset.url && !String(asset.url).startsWith('blob:') ? asset.url : null,
-    isImported: Boolean(asset.isImported),
-    mimeType: asset.mimeType || '',
-  }
-}
-
-function sanitizeGenerationJobForStorage(job) {
-  if (!job?.id) return null
-  const assetFields = job.sourceAssets?.assetFields && typeof job.sourceAssets.assetFields === 'object'
-    ? Object.fromEntries(
-      Object.entries(job.sourceAssets.assetFields)
-        .map(([key, asset]) => [key, sanitizeAssetSnapshotForStorage(asset)])
-        .filter(([, asset]) => Boolean(asset))
-    )
-    : null
-  const sourceAssets = job.sourceAssets && typeof job.sourceAssets === 'object'
-    ? {
-      input: sanitizeAssetSnapshotForStorage(job.sourceAssets.input),
-      reference1: sanitizeAssetSnapshotForStorage(job.sourceAssets.reference1),
-      reference2: sanitizeAssetSnapshotForStorage(job.sourceAssets.reference2),
-      audio: sanitizeAssetSnapshotForStorage(job.sourceAssets.audio),
-      assetFields,
-    }
-    : null
-
-  return {
-    ...job,
-    originProject: sanitizeProjectOriginForStorage(job.originProject),
-    sourceAssets,
-    node: null,
-  }
-}
-
-function normalizePersistedGenerationJob(job) {
-  if (!job?.id || !RECOVERABLE_JOB_STATUSES.has(job.status)) return null
-  const originProject = sanitizeProjectOriginForStorage(job.originProject)
-  const hasPromptId = Boolean(job.promptId)
-  const status = job.status === 'paused'
-    ? 'paused'
-    : 'queued'
-  const assetFields = job.sourceAssets?.assetFields && typeof job.sourceAssets.assetFields === 'object'
-    ? Object.fromEntries(
-      Object.entries(job.sourceAssets.assetFields)
-        .map(([key, asset]) => [key, sanitizeAssetSnapshotForStorage(asset)])
-        .filter(([, asset]) => Boolean(asset))
-    )
-    : null
-
-  return {
-    ...job,
-    originProject,
-    sourceAssets: job.sourceAssets && typeof job.sourceAssets === 'object'
-      ? {
-        input: sanitizeAssetSnapshotForStorage(job.sourceAssets.input),
-        reference1: sanitizeAssetSnapshotForStorage(job.sourceAssets.reference1),
-        reference2: sanitizeAssetSnapshotForStorage(job.sourceAssets.reference2),
-        audio: sanitizeAssetSnapshotForStorage(job.sourceAssets.audio),
-        assetFields,
-      }
-      : null,
-    status,
-    progress: hasPromptId ? Math.max(Number(job.progress) || 0, 45) : 0,
-    error: null,
-    node: null,
-    restoredFromLedger: true,
-  }
-}
-
-function loadPersistedGenerationQueue() {
-  if (typeof localStorage === 'undefined') return []
-  try {
-    const raw = localStorage.getItem(GENERATION_QUEUE_STORAGE_KEY)
-    if (!raw) return []
-    const parsed = JSON.parse(raw)
-    if (!Array.isArray(parsed)) return []
-    return parsed
-      .map(normalizePersistedGenerationJob)
-      .filter(Boolean)
-      .slice(-PERSISTED_GENERATION_QUEUE_LIMIT)
-  } catch (error) {
-    console.error('Failed to load persisted generation queue:', error)
-    return []
-  }
-}
-
-function ensureProjectDataFolderPath(projectData, pathSegments = []) {
-  const segments = (Array.isArray(pathSegments) ? pathSegments : [])
-    .map((segment) => String(segment || '').trim())
-    .filter(Boolean)
-
-  if (segments.length === 0) {
-    return { projectData, folderId: null }
-  }
-
-  const existingFolders = Array.isArray(projectData?.folders) ? [...projectData.folders] : []
-  const nextFolderCounter = existingFolders.reduce((maxId, folder) => {
-    const idNumber = String(folder?.id || '').match(/^folder-(\d+)$/)?.[1]
-    return Math.max(maxId, Number(idNumber) || 0)
-  }, 0) + 1
-  const nextProject = {
-    ...(projectData || {}),
-    folders: existingFolders,
-    folderCounter: Math.max(Number(projectData?.folderCounter) || 1, nextFolderCounter),
-  }
-
-  let parentId = null
-  for (const segment of segments) {
-    const segmentKey = segment.toLowerCase()
-    let folder = nextProject.folders.find((entry) => {
-      const entryParentId = entry?.parentId || null
-      const entryName = String(entry?.name || '').trim().toLowerCase()
-      return entryParentId === parentId && entryName === segmentKey
-    })
-
-    if (!folder) {
-      folder = {
-        id: `folder-${nextProject.folderCounter}`,
-        name: segment,
-        parentId,
-        color: null,
-        createdAt: new Date().toISOString(),
-      }
-      nextProject.folders.push(folder)
-      nextProject.folderCounter += 1
-    }
-
-    parentId = folder?.id || parentId
-  }
-
-  return { projectData: nextProject, folderId: parentId }
-}
-
-async function appendAssetToProjectFile(projectHandle, asset, folderPathSegments = []) {
-  const projectData = await loadProjectFile(projectHandle)
-  if (!projectData) {
-    throw new Error('Origin project file is unavailable')
-  }
-
-  const { projectData: projectWithFolders, folderId } = ensureProjectDataFolderPath(projectData, folderPathSegments)
-  const persistedAsset = {
-    ...asset,
-    createdAt: asset.createdAt || new Date().toISOString(),
-    folderId: asset.folderId ?? folderId,
-    url: asset.isImported ? null : asset.url,
-    playbackCacheUrl: undefined,
-    proxyUrl: undefined,
-  }
-  const updatedProject = {
-    ...projectWithFolders,
-    assets: [persistedAsset, ...(Array.isArray(projectWithFolders.assets) ? projectWithFolders.assets : [])],
-    modified: new Date().toISOString(),
-  }
-
-  await saveProjectFile(projectHandle, updatedProject)
-  return persistedAsset
-}
-
-function getDirectorAngleShortToken(angle = '') {
-  const normalized = String(angle || '').trim().toLowerCase()
-  if (!normalized) return 'ANG'
-  if (normalized.includes('over-the-shoulder') || normalized === 'ots') return 'OTS'
-  if (normalized.includes('close')) return 'CU'
-  if (normalized.includes('medium')) return 'MS'
-  if (normalized.includes('wide') || normalized.includes('establish')) return 'WS'
-  if (normalized.includes('low')) return 'LOW'
-  if (normalized.includes('high')) return 'HIGH'
-  if (normalized.includes('pov')) return 'POV'
-  if (normalized.includes('track')) return 'TRK'
-  if (normalized.includes('handheld')) return 'HAND'
-  if (normalized.includes('eye')) return 'EYE'
-  return slugifyNameToken(angle, { fallback: 'ANG', maxLength: 6 }).toUpperCase()
-}
-
-function getDirectorWorkflowShortToken(workflowId = '', stage = '') {
-  if (stage === 'storyboard') return 'keyframe'
-  switch (workflowId) {
-    case 'ltx23-i2v':
-      return 'ltx23'
-    case 'wan22-i2v':
-      return 'wan22'
-    case 'kling-o3-i2v':
-      return 'kling'
-    case 'grok-video-i2v':
-      return 'grok'
-    case 'vidu-q2-i2v':
-      return 'vidu'
-    case MUSIC_VIDEO_SHOT_WORKFLOW_ID:
-      return 'ltx23_audio'
-    case CUSTOM_MUSIC_VIDEO_WORKFLOW_ID:
-      return 'custom_video'
-    case SHORT_FILM_DIALOGUE_VIDEO_WORKFLOW_ID:
-      return 'ltx23_dialogue'
-    case 'nano-banana-2':
-    case 'nano-banana-pro':
-      return 'keyframe'
-    case 'z-image-turbo':
-      return 'keyframe'
-    case 'grok-text-to-image':
-      return 'keyframe'
-    case 'seedream-5-lite-image-edit':
-    case 'image-edit':
-    case 'image-edit-model-product':
-      return 'keyframe'
-    default:
-      return slugifyNameToken(workflowId || stage, { fallback: 'gen', maxLength: 12 })
-  }
-}
-
-function buildDirectorAssetDisplayName(directorMeta, workflowId = '') {
-  if (!directorMeta) return ''
-  const sceneNumber = String(directorMeta?.sceneId || '').match(/\d+/)?.[0] || ''
-  const shotNumber = String(directorMeta?.shotId || '').match(/\d+/)?.[0] || ''
-  const sceneToken = sceneNumber ? `S${sceneNumber.padStart(2, '0')}` : slugifyNameToken(directorMeta?.sceneId, { fallback: 'S', maxLength: 8 }).toUpperCase()
-  const shotToken = shotNumber ? `SH${shotNumber.padStart(2, '0')}` : slugifyNameToken(directorMeta?.shotId, { fallback: 'SH', maxLength: 8 }).toUpperCase()
-  const angleToken = getDirectorAngleShortToken(directorMeta?.angle)
-  const takeToken = `T${Math.max(1, Number(directorMeta?.take) || 1)}`
-  const passType = String(directorMeta?.pass?.type || '')
-  const passToken = (() => {
-    if (!passType || passType === 'master') return ''
-    if (passType === 'environmental_broll') return 'env'
-    if (passType === 'detail_broll') return 'det'
-    if (passType === 'alt_performance') return 'alt'
-    return slugifyNameToken(passType, { fallback: '', maxLength: 8 })
-  })()
-  const workflowToken = getDirectorWorkflowShortToken(directorMeta?.workflowId || workflowId, directorMeta?.stage)
-
-  // Ads (UGC / Business) are single-scene by nature, so drop the scene token and
-  // lead with the shot. The shot number lives after "SH" in shotId (e.g. "S1_SH2"
-  // -> "2"); the generic first-digit match used above grabs the scene number, which
-  // is why every ad shot was coming out as SH01. Music video and short film keep the
-  // scene token and their existing behavior untouched.
-  if (directorMeta?.mode === 'ad') {
-    const adShotNumber = String(directorMeta?.shotId || '').match(/sh(\d+)/i)?.[1] || ''
-    const adShotToken = adShotNumber ? `SH${adShotNumber.padStart(2, '0')}` : shotToken
-    return [adShotToken, angleToken, takeToken, passToken, workflowToken]
-      .filter(Boolean)
-      .join('_')
-  }
-
-  return [sceneToken, shotToken, angleToken, takeToken, passToken, workflowToken]
-    .filter(Boolean)
-    .join('_')
-}
-
-// Ad-mode (UGC / Business) folder names. The asset already lives under
-// Generated/Images or Generated/Videos, so the folder is named after the model
-// only — no "Director Mode beta Ad Video (…)" prefix — and with crisp names
-// instead of the verbose display labels (e.g. "Seedance 2.0" rather than
-// "Seedance 2.0 Reference to Video").
-const AD_MODEL_FOLDER_NAMES = {
-  'ltx23-i2v': 'LTX 2.3',
-  'wan22-i2v': 'WAN 2.2',
-  'seedance2-r2v': 'Seedance 2.0',
-  'music-video-shot-ltx23': 'LTX 2.3 Lip Sync',
-  'nano-banana-2': 'Nano Banana 2',
-  'image-edit-model-product': 'Qwen Image Edit',
-  'gpt-image-2-ugc-keyframe': 'GPT Image 2',
-  'custom-ad-keyframe': 'Custom Workflow',
-}
-
-function getAdModelFolderName(workflowId = '') {
-  const id = String(workflowId || '').trim()
-  if (AD_MODEL_FOLDER_NAMES[id]) return AD_MODEL_FOLDER_NAMES[id]
-  // Unknown ad model: clean the display label by dropping parenthetical tails.
-  const label = String(getWorkflowDisplayLabel(id) || id || 'Workflow')
-    .replace(/\s*\([^)]*\)\s*/g, ' ')
-    .replace(/\s+/g, ' ')
-    .trim()
-  return label || 'Workflow'
-}
-
-function buildDirectorGeneratedFolderName(directorMeta, workflowId = '', mediaKind = '') {
-  // Ad mode (UGC / Business): name the folder after the model only. Music video
-  // and short film keep the MVC folder scheme below.
-  if (directorMeta?.mode === 'ad') {
-    return getAdModelFolderName(String(directorMeta?.workflowId || workflowId || '').trim())
-  }
-  if (!directorMeta || directorMeta?.mode !== 'music') return ''
-  const normalizedWorkflowId = String(directorMeta?.workflowId || workflowId || '').trim()
-  if (
-    normalizedWorkflowId === CUSTOM_MUSIC_KEYFRAME_WORKFLOW_ID
-    || normalizedWorkflowId === CUSTOM_MUSIC_VIDEO_WORKFLOW_ID
-  ) {
-    return 'MVC Custom Workflow'
-  }
-
-  const stage = String(directorMeta?.stage || '').trim()
-  if (stage === 'storyboard' || mediaKind === 'image') return 'MVC Keyframes'
-  if (stage === 'video' || mediaKind === 'video') return 'MVC Video'
-  if (mediaKind === 'audio') return 'MVC Audio'
-  return 'MVC'
-}
-
-function clampNumberValue(value, min, max, fallback) {
-  const numeric = Number(value)
-  if (!Number.isFinite(numeric)) return fallback
-  return Math.min(max, Math.max(min, numeric))
-}
-
-function parseAnglesInput(value) {
-  if (Array.isArray(value)) {
-    return value
-      .map((entry) => String(entry || '').trim())
-      .filter(Boolean)
-      .slice(0, 8)
-  }
-  return String(value || '')
-    .split(',')
-    .map((entry) => entry.trim())
-    .filter(Boolean)
-    .slice(0, 8)
-}
-
-function summarizeSceneText(value = '', fallback = '') {
-  const lines = String(value || '')
-    .split(/\r?\n/)
-    .map((line) => line.trim())
-    .filter(Boolean)
-
-  if (lines.length === 0) return String(fallback || '').trim()
-
-  let candidate = lines[0]
-  candidate = candidate.replace(/^(?:scene\s+\d+|sc\s*\d+|#\s*scene|\d+\.)\s*[:\-]?\s*/i, '').trim()
-  if (!candidate && lines.length > 1) candidate = lines[1]
-
-  const firstSentence = (candidate || lines[0]).split(/(?<=[.!?])\s+/)[0]
-  const compact = String(firstSentence || '').replace(/\s+/g, ' ').trim()
-  if (compact.length <= 140) return compact
-  return `${compact.slice(0, 137)}...`
-}
-
-function stripFileExtension(value = '') {
-  return String(value || '').replace(/\.[^/.]+$/, '')
-}
-
-function slugifyNameToken(value = '', options = {}) {
-  const fallback = Object.prototype.hasOwnProperty.call(options, 'fallback')
-    ? String(options.fallback || '')
-    : 'item'
-  const maxLength = Math.max(1, Number(options.maxLength) || 32)
-  let normalized = String(value || '').trim()
-
-  try {
-    normalized = normalized.normalize('NFKD')
-  } catch (_) {
-    // Keep original if unicode normalization is unavailable.
-  }
-
-  const slug = normalized
-    .replace(/[\u0300-\u036f]/g, '')
-    .replace(/[^a-zA-Z0-9]+/g, '_')
-    .replace(/^_+|_+$/g, '')
-    .toLowerCase()
-
-  if (!slug) return fallback
-  return slug.slice(0, maxLength)
-}
-
-function buildAdReferenceStyleNotes({
-  hasProduct = false,
-  hasModel = false,
-  productName = '',
-  modelName = '',
-  brandName = '',
-  productDisplayName = '',
-  palette = '',
-  constraints = '',
-  spokespersonRole = '',
-  wardrobeNotes = '',
-  formatLabel = '',
-  platformLabel = '',
-  consistency = 'medium',
-} = {}) {
-  if (!hasProduct && !hasModel && !brandName && !productDisplayName && !palette && !constraints && !spokespersonRole && !wardrobeNotes && !formatLabel && !platformLabel) return ''
-
-  const notes = []
-  if (brandName || productDisplayName) {
-    notes.push(`Brand/product brief: ${[brandName, productDisplayName].filter(Boolean).join(' — ')}.`)
-  }
-  if (formatLabel) {
-    notes.push(`Ad format: ${formatLabel}.`)
-  }
-  if (platformLabel) {
-    notes.push(`Target platform: ${platformLabel}. Compose for this delivery shape and leave safe negative space for editor-added graphics.`)
-  }
-  if (palette) {
-    notes.push(`Brand color palette: ${palette}. Use these colors consistently in lighting, backgrounds, wardrobe accents, and editor-added graphics.`)
-  }
-  if (constraints) {
-    notes.push(`Required brand-graphic constraints for the editor stage: ${constraints}. Do not invent claims, captions, labels, or added typography inside generated frames.`)
-  }
-  if (hasProduct) {
-    notes.push(
-      `Use the product from the reference image${productName ? ` (${productName})` : ''}. Keep packaging shape, brand colors, logo placement, and label details consistent across all shots.`
-    )
-  }
-  if (hasModel) {
-    notes.push(
-      `Use the same person from the model reference${modelName ? ` (${modelName})` : ''}. Keep facial identity, hairstyle, skin tone, body proportions, and wardrobe consistent in every shot.`
-    )
-  }
-  if (spokespersonRole) {
-    notes.push(`Spokesperson/model role: ${spokespersonRole}.`)
-  }
-  if (wardrobeNotes) {
-    notes.push(`Wardrobe/identity notes: ${wardrobeNotes}.`)
-  }
-  if (hasProduct && hasModel) {
-    notes.push('When both appear, keep the product scale natural in hand and preserve believable interaction between model and product.')
-  }
-
-  if (consistency === 'strict') {
-    notes.push('Consistency mode: strict. Prioritize matching the references over adding stylistic variation.')
-    notes.push('Identity lock: this must be the exact same person in every shot and take. No identity drift, no face morphing, no hairstyle changes, and no wardrobe swaps.')
-  } else if (consistency === 'soft') {
-    notes.push('Consistency mode: soft. Keep identity anchors but allow moderate styling changes between shots.')
-  } else {
-    notes.push('Consistency mode: medium. Balance identity consistency with natural cinematic variation.')
-  }
-  notes.push('Keyframe rule: render a single continuous frame per prompt (no split-screen, no collage, no storyboard grids).')
-
-  return notes.join(' ')
-}
-
-const AD_VIDEO_NO_TEXT_GUARD = [
-  'Clean natural product footage only.',
-  'Preserve the first frame composition, subject identity, product shape, lighting, and camera setup.',
-  'Animate only the described subject motion and camera motion.',
-].join(' ')
-
-function buildAdVideoPromptWithNoTextGuard(prompt = '', options = {}) {
-  const bannedLinePattern = /(text\s*overlay|overlay\s*text|end\s*card|endcard|typograph|caption|subtitle|lower\s*third|title\s*card|cta|call\s*to\s*action|brand\/product\s*brief|required\s*brand-graphic|target\s*platform|editor-added|editor-native|commercial\s*beat|ad\s*format|safe\s*area)/i
-  let cleaned = String(prompt || '')
-    .split(/(?<=[.!?])\s+|\n+/)
-    .map((part) => part.trim())
-    .filter((part) => part && !bannedLinePattern.test(part))
-    .join(' ')
-  for (const term of options.omitTerms || []) {
-    const text = String(term || '').trim()
-    if (!text) continue
-    cleaned = cleaned.replace(new RegExp(text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'gi'), '')
-  }
-  cleaned = cleaned
-    .replace(/\b(?:advertisement|commercial|ad)\b/gi, 'product film')
-    .replace(/\s{2,}/g, ' ')
-    .trim()
-  return [cleaned, AD_VIDEO_NO_TEXT_GUARD].filter(Boolean).join(' ')
-}
-
-function stripUgcDialogueQuotes(value = '') {
-  return String(value || '').trim().replace(/^["“”]+|["“”]+$/g, '').trim()
-}
-
-// Global (cross-project) cache of voice audition clips, keyed by ElevenLabs
-// voice name -> base64 data URL. Lives in localStorage so it persists across
-// projects and restarts; generated once via the Voiceover step.
-const VOICE_PREVIEW_STORAGE_KEY = 'comfystudio-voice-previews-v1'
-
-function readVoicePreviewCache() {
-  if (typeof localStorage === 'undefined') return {}
-  try {
-    const parsed = JSON.parse(localStorage.getItem(VOICE_PREVIEW_STORAGE_KEY) || '{}')
-    return parsed && typeof parsed === 'object' ? parsed : {}
-  } catch (_) {
-    return {}
-  }
-}
-
-function blobToDataUrl(blob) {
-  return new Promise((resolve, reject) => {
-    const reader = new FileReader()
-    reader.onload = () => resolve(reader.result)
-    reader.onerror = reject
-    reader.readAsDataURL(blob)
-  })
-}
-
-function isSilentUgcDialogue(value = '') {
-  return /^(?:no\s+spoken\s+line|no\s+spoken\s+dialogue|no\s+dialogue|silent)\b/i.test(stripUgcDialogueQuotes(value))
-}
-
-function extractUgcDialogueFromText(value = '') {
-  const text = String(value || '').replace(/\s+/g, ' ').trim()
-  if (!text) return ''
-  const patterns = [
-    /creator\s*dialogue\s*:\s*(.+?)(?=\s+(?:product\s*action|camera\s*mode|keyframe\s*prompt|motion\s*prompt|duration)\s*:|$)/i,
-    /dialogue\s+cue\s+for\s+performance\s+timing\s*:\s*["“]([^"”]+)["”]/i,
-    /spoken\s+dialogue\s+exactly\s*:\s*["“]([^"”]+)["”]/i,
-    /(?:creator|spokesperson)\s+(?:says|speaks|lip-syncs)[^"“]*["“]([^"”]+)["”]/i,
-  ]
-  for (const pattern of patterns) {
-    const match = text.match(pattern)
-    const candidate = stripUgcDialogueQuotes(match?.[1] || '')
-    if (candidate && !isSilentUgcDialogue(candidate)) return candidate
-  }
-  return ''
-}
-
-function extractUgcDialogueFromVariant(variant = {}) {
-  const direct = stripUgcDialogueQuotes(variant?.dialogue || '')
-  if (direct && !isSilentUgcDialogue(direct)) return direct
-  const sources = [
-    variant?.videoPrompt,
-    variant?.prompt,
-    variant?.angle,
-    variant?.storyboardPrompt,
-  ]
-  for (const source of sources) {
-    const candidate = extractUgcDialogueFromText(source)
-    if (candidate) return candidate
-  }
-  return ''
-}
-
-function removeUgcDialogueFragments(value = '') {
-  return String(value || '')
-    .replace(/creator\s*dialogue\s*:\s*.+?(?=\s+(?:product\s*action|camera\s*mode|keyframe\s*prompt|motion\s*prompt|duration)\s*:|$)/gi, ' ')
-    .replace(/dialogue\s+cue\s+for\s+performance\s+timing\s*:\s*["“][^"”]+["”]\.?/gi, ' ')
-    .replace(/spoken\s+dialogue\s+exactly\s*:\s*["“][^"”]+["”]\.?/gi, ' ')
-    .replace(/\s{2,}/g, ' ')
-    .trim()
-}
-
-// UGC + LTX 2.3 ONLY. LTX 2.3 is audio-native: it generates the spoken audio
-// (and lip motion) from its text prompt, so any sentence-like text in the prompt
-// can get VOCALIZED by the creator. The UGC director-script "Scene context:" line
-// carries marketing copy — an audience descriptor plus Hook / Core reason to care
-// / Proof moment / CTA / Destination — and that copy is prepended to every shot's
-// video prompt. The result: the creator says the real line and then keeps talking,
-// reading the brief aloud (e.g. the line, then "...A lightweight face lotion that
-// makes..."). This strips those marketing fields so LTX speaks only the shot's own
-// dialogue line. It KEEPS the visual/identity fields (Product, Setting, Visual
-// rules, Creator direction, Tone) and everything after the scene context (product
-// action, talent mode, the dialogue cue, the motion beat, camera).
-//
-// Only ever invoked from the gated UGC-LTX branch in queueYoloVideoVariants, so
-// Seedance, WAN 2.2, the music-video creator, short film, the Business creator,
-// and keyframes are untouched. Each label match requires a FOLLOWING label (no
-// `$` fallback) so a malformed/reordered scene context fails safe — it leaves the
-// fragment rather than deleting the rest of the prompt. The quoted dialogue line
-// itself is intentionally preserved: audio-native LTX needs it in the prompt to
-// speak the line (the pre-existing removeUgcDialogueFragments does not strip a
-// script-quoted line, which is what lets LTX say it at all).
-function removeUgcSceneBriefFragments(value = '') {
-  return String(value || '')
-    // Marketing-copy fields LTX would otherwise speak as extra dialogue.
-    .replace(/\b(?:hook|core\s+reason\s+to\s+care|reason\s+to\s+care|proof\s+moment|cta|call\s+to\s+action|destination)\s*:\s*.+?(?=\s+(?:product\s*action|product\s*mode|talent\s*mode|camera\s*mode|camera\s*direction|shot\s*type|keyframe\s*prompt|motion\s*prompt|duration|core\s+reason\s+to\s+care|reason\s+to\s+care|proof\s+moment|cta|call\s+to\s+action|destination|setting|visual\s+rules|creator\s+direction|tone|product)\s*:)/gi, ' ')
-    // Audience descriptor that opens the scene context.
-    .replace(/\bcreator-style\s+vertical\s+ugc\s+for\s+.+?(?=\s+product\s*:)/gi, 'Creator-style vertical UGC.')
-    .replace(/\s{2,}/g, ' ')
-    .trim()
-}
-
-function buildAdVideoNegativePrompt(baseNegativePrompt = '') {
-  return [
-    baseNegativePrompt,
-    'text, typography, captions, subtitles, lower thirds, title card, end card text, overlay text, fake text, gibberish text, random letters, unreadable words, watermark, logo overlay, labels, price tag, UI text, handwriting, signage',
-  ]
-    .map((part) => String(part || '').trim())
-    .filter(Boolean)
-    .join(', ')
-}
-
-const DIRECTOR_STYLE_NOTE_CONTAMINATION_PATTERNS = Object.freeze([
-  /strict continuity:\s*same person identity,\s*same hairstyle,\s*same outfit colors and fit,\s*same coral\/pink sneaker with teal swoosh;\s*no logo\/color\/shape drift\.?/gi,
-])
-
-function sanitizeDirectorStyleNotesInput(value = '') {
-  let cleaned = String(value || '')
-  for (const pattern of DIRECTOR_STYLE_NOTE_CONTAMINATION_PATTERNS) {
-    cleaned = cleaned.replace(pattern, ' ')
-  }
-  return cleaned.replace(/\s{2,}/g, ' ').trim()
-}
-
-function createYoloPlanSignature(payload = {}) {
-  try {
-    return JSON.stringify(payload)
-  } catch (_) {
-    return ''
-  }
-}
-
-function formatReferenceConsistencyLabel(consistency = 'medium') {
-  if (consistency === 'strict') return 'Strict'
-  if (consistency === 'soft') return 'Soft'
-  return 'Medium'
-}
-
-function getOwnTextFieldValue(source, key) {
-  if (!source || typeof source !== 'object' || !Object.prototype.hasOwnProperty.call(source, key)) {
-    return undefined
-  }
-  return source[key] == null ? '' : String(source[key])
-}
-
-function firstDefinedTextValue(...values) {
-  const found = values.find((value) => value !== undefined && value !== null)
-  return found == null ? '' : String(found)
-}
-
-function normalizeShotForScene(sceneId, shot, shotIndex, fallback = {}, options = {}) {
-  const minDurationSeconds = Math.max(0.1, Number(options.minDurationSeconds) || 2)
-  const maxDurationSeconds = Math.max(minDurationSeconds, Number(options.maxDurationSeconds) || 5)
-  const fallbackAngles = parseAnglesInput(fallback?.angles || ['Medium shot'])
-  const parsedAngles = parseAnglesInput(shot?.angles)
-  // Preserve free-text fields exactly while editing. Prompt builders trim at queue time.
-  const fallbackBeat = firstDefinedTextValue(
-    getOwnTextFieldValue(fallback, 'videoBeat'),
-    getOwnTextFieldValue(fallback, 'imageBeat'),
-    getOwnTextFieldValue(fallback, 'beat')
-  )
-  const imageBeat = firstDefinedTextValue(
-    getOwnTextFieldValue(shot, 'imageBeat'),
-    getOwnTextFieldValue(shot, 'beat'),
-    getOwnTextFieldValue(fallback, 'imageBeat'),
-    getOwnTextFieldValue(fallback, 'beat')
-  )
-  const videoBeat = firstDefinedTextValue(
-    getOwnTextFieldValue(shot, 'videoBeat'),
-    getOwnTextFieldValue(shot, 'beat'),
-    getOwnTextFieldValue(fallback, 'videoBeat'),
-    fallbackBeat
-  )
-  const shotType = String(shot?.shotType || fallback?.shotType || '').trim()
-  const cameraDirection = firstDefinedTextValue(
-    getOwnTextFieldValue(shot, 'cameraDirection'),
-    getOwnTextFieldValue(fallback, 'cameraDirection')
-  )
-  const duration = clampNumberValue(
-    shot?.durationSeconds,
-    minDurationSeconds,
-    maxDurationSeconds,
-    clampNumberValue(fallback?.durationSeconds, minDurationSeconds, maxDurationSeconds, 3)
-  )
-  const takes = clampNumberValue(
-    shot?.takesPerAngle,
-    1,
-    4,
-    clampNumberValue(fallback?.takesPerAngle, 1, 4, 1)
-  )
-
-  return {
-    // Preserve unknown keys first (music-video payload like musicShotType,
-    // audioStart, length, shotPrompt, referenceImagePrompt lives here).
-    // Known keys below override so the normalizer stays authoritative for
-    // pipeline-critical fields.
-    ...(shot && typeof shot === 'object' ? shot : {}),
-    id: `${sceneId}_SH${shotIndex + 1}`,
-    index: shotIndex + 1,
-    beat: videoBeat, // Legacy alias retained for old persisted plans.
-    imageBeat,
-    videoBeat,
-    shotType,
-    cameraDirection,
-    durationSeconds: Number(duration.toFixed(2)),
-    takesPerAngle: Math.round(takes),
-    angles: parsedAngles.length > 0 ? parsedAngles : (fallbackAngles.length > 0 ? fallbackAngles : ['Medium shot']),
-    cameraPresetId: String(shot?.cameraPresetId || fallback?.cameraPresetId || 'auto'),
-  }
-}
-
-function resolveCameraPresetAngles(presetId, targetCount = 2) {
-  const preset = YOLO_CAMERA_PRESET_OPTIONS.find((option) => option.id === presetId)
-  const preferred = Array.isArray(preset?.angles) ? preset.angles : []
-  const fallbackPool = ['Medium shot', 'Wide shot', 'Close-up', 'Eye level', 'Low angle', 'High angle', 'POV', 'Tracking shot']
-  const count = Math.max(1, Math.min(8, Number(targetCount) || preferred.length || 1))
-  return Array.from({ length: count }, (_, index) => preferred[index] || fallbackPool[index % fallbackPool.length])
-}
-
-function normalizePersistedYoloPlan(rawPlan = []) {
-  if (!Array.isArray(rawPlan)) return []
-  return rawPlan.map((scene, sceneIndex) => {
-    const sceneId = String(scene?.id || `S${sceneIndex + 1}`)
-    const shots = Array.isArray(scene?.shots) ? scene.shots : []
-    return {
-      ...scene,
-      id: sceneId,
-      index: Number(scene?.index) || (sceneIndex + 1),
-      shots: shots.map((shot, shotIndex) => normalizeShotForScene(sceneId, shot, shotIndex, shot)),
-    }
-  })
-}
-
-/**
- * Compose the motion/video prompt that gets written into the LTX 2.3
- * audio-conditioned workflow (node 1624). Built from the script's Motion
- * prompt + shot-type suffix + concept/style continuity lines + an optional
- * lyric cue for vocal-aligned shots (so the encoder has the line the singer
- * is mouthing without making b-roll look like lip-sync coverage).
- */
-function composeMusicShotVideoPrompt({
-  motionPromptRaw = '',
-  shotTypeOption = null,
-  lyricMoment = '',
-  concept = '',
-  styleNotes = '',
-  cameraDirection = '',
-}) {
-  const shouldUseLyricCue = Boolean(shotTypeOption?.needsVocalAlignment)
-  const lyricCue = shouldUseLyricCue ? String(lyricMoment || '')
-    .replace(/["'\u2018\u2019\u201C\u201D]/g, '')
-    .replace(/\s+/g, ' ')
-    .trim()
-    .slice(0, 240) : ''
-  const motion = String(motionPromptRaw || '').trim()
-  const conceptLine = String(concept || '').trim()
-  const styleLine = String(styleNotes || '').trim()
-  const cameraLine = String(cameraDirection || '').trim()
-  const shotSuffix = String(shotTypeOption?.promptSuffix || '').trim()
-
-  const parts = [
-    motion,
-    cameraLine ? `Camera: ${cameraLine}.` : '',
-    shotSuffix,
-    lyricCue ? `The artist visibly sings this exact lyric phrase: "${lyricCue}".` : '',
-    conceptLine ? `Concept: ${conceptLine}.` : '',
-    styleLine ? `Style: ${styleLine}.` : '',
-  ].filter(Boolean)
-  return parts.join(' ')
-}
-
-function buildMusicVideoNegativePrompt(baseNegativePrompt = '', shotType = '') {
-  return String(baseNegativePrompt || '').trim()
-}
-
-/**
- * Compose the reference-image prompt used by the storyboard pass to generate
- * the per-shot keyframe still. Built from the script's Keyframe prompt plus
- * shot-type-specific framing cues (close / wide / b-roll).
- *
- * This is the prompt the stills workflow (nano-banana-2 / Qwen image edit)
- * renders against; the artist reference image (if set) anchors identity.
- */
-function composeMusicShotReferencePrompt({
-  keyframePromptRaw = '',
-  shotTypeOption = null,
-  concept = '',
-  styleNotes = '',
-  cameraDirection = '',
-}) {
-  const keyframe = String(keyframePromptRaw || '').trim()
-  const conceptLine = String(concept || '').trim()
-  const styleLine = String(styleNotes || '').trim()
-  const cameraLine = String(cameraDirection || '').trim()
-  const shotFocus = shotTypeOption?.id === 'b_roll'
-    ? 'Environment / cutaway composition, no performer singing on camera.'
-    : shotTypeOption?.id === 'performance_wide'
-      ? 'Artist visible in a wider framing, natural body posture, readable expression.'
-      : 'Artist visible with a readable face, natural performance posture.'
-  const continuityFocus = shotTypeOption?.id === 'b_roll'
-    ? 'Maintain consistent environment, lighting, art direction, and key props across adjacent shots.'
-    : 'Maintain consistent subject identity and wardrobe across the video.'
-
-  const parts = [
-    keyframe,
-    cameraLine ? `Camera setup: ${cameraLine}.` : '',
-    shotFocus,
-    conceptLine ? `Concept: ${conceptLine}.` : '',
-    styleLine ? `Style: ${styleLine}.` : '',
-    'Render one cinematic keyframe still, no collage, no split screen, no multiple panels.',
-    continuityFocus,
-  ].filter(Boolean)
-  return parts.join(' ')
-}
-
-/**
- * Build a music-video plan from a director-format script (ad-style grammar
- * extended with `Lyric moment:`, `Length:`, `Artist:`, and `Start at:`).
- *
- * audioStart resolution (Phase 8 — SRT-first):
- *   1. Performance lip-sync shots with a timed `Lyric moment:` use SRT/LRC
- *      timing, even if the LLM also wrote a conflicting `Start at:`.
- *   2. `Start at:` on the shot — parsed via parseTimeSpecToSeconds.
- *   3. `Lyric moment:` fuzzy-matched against the parsed SRT/LRC (if the
- *      single `lyrics` field happens to be in a timed format).
- *   4. `Lyric moment:` fuzzy-matched against plain lyrics + linear estimate
- *      (path when the `lyrics` field is plain text).
- *   5. Cumulative sum of prior shot lengths (the old behavior).
- *
- * The chosen path is recorded on the shot as `audioStartSource` so the
- * inspector / validation layer can surface it and coverage checks can tell
- * pinned vs. inferred placements apart.
- *
- * Input shape:
- *   { script, lyrics, concept, styleNotes, targetDuration,
- *     songDurationSeconds, cast }
- *
- * The `lyrics` field is a single blob that the planner auto-detects as
- * plain text, SRT, or LRC via detectTimedLyricsFormat. When timed, tiers 2
- * (SRT fuzzy) + validation cross-check run; when plain, tier 3 (legacy
- * linear estimate) + [Name] tag resolution run. There is no separate SRT
- * input — the Option A merge in Phase 8 collapsed the two.
- *
- * Output:
- *   { scenes, warnings } — scenes matches flattenYoloPlanVariants' expected
- *   shape; warnings is a flat list of { kind, message, ... } entries.
- */
-function buildMusicVideoPlanFromScript(options = {}) {
-  const {
-    script = '',
-    lyrics = '',
-    concept = '',
-    styleNotes = '',
-    targetDuration = 30,
-    songDurationSeconds = 0,
-    cast = [],
-  } = options
-
-  // Warnings accumulator lives at the top of the function so every tier —
-  // lyric parsing, artist resolution, and the tail-end coverage/overlap/
-  // drift checks — can push into it without order dependency.
-  const warnings = []
-
-  const parsed = parseStructuredDirectorScript(script, {
-    // Music plan flattens each parsed shot to 1 angle × 1 take. The shared
-    // pipeline requires takesPerAngle, so we hardcode 1 here to match the
-    // yoloActive*PerScene overrides in music mode.
-    takesPerAngle: 1,
-    targetDurationSeconds: targetDuration,
-    variationSeed: 0,
-    styleNotes: '',
-    minShotDurationSeconds: MUSIC_VIDEO_SHOT_DEFAULTS.minShotLengthSeconds,
-    maxShotDurationSeconds: MUSIC_VIDEO_SHOT_DEFAULTS.maxShotLengthSeconds,
-  })
-  if (!Array.isArray(parsed) || parsed.length === 0) {
-    return { scenes: [], warnings }
-  }
-
-  // Detect format on the single lyrics blob. 'srt' / 'lrc' route into the
-  // timed path; 'unknown' / 'empty' route into the plain-lyrics path.
-  const lyricsFormat = detectTimedLyricsFormat(lyrics)
-  const lyricsIsTimed = lyricsFormat === 'srt' || lyricsFormat === 'lrc'
-
-  // Timed-lyric parse (only when the format actually looks timed — otherwise
-  // parseTimedLyrics returns no lines and we skip the tier-2 fuzzy path).
-  const parsedTimed = lyricsIsTimed ? parseTimedLyrics(lyrics) : { lines: [], error: null }
-  const timedLyricLines = Array.isArray(parsedTimed.lines) ? parsedTimed.lines : []
-  const hasTimedLyrics = timedLyricLines.length > 0
-  if (parsedTimed.error) {
-    warnings.push({
-      shotIndex: 0,
-      shotLabel: '',
-      kind: 'srt-parse-error',
-      raw: lyricsFormat,
-      message: `Lyrics Timing: ${parsedTimed.error}`,
-    })
-  }
-
-  // Plain-lyrics parse: only meaningful when the paste isn't a timed file.
-  // When the blob is SRT/LRC, skipping this saves us a weird secondary tag
-  // parse against something shaped wrong.
-  const taggedLyricLines = lyricsIsTimed ? [] : parseLyricsWithTags(lyrics)
-  const lyricLineTexts = taggedLyricLines.map((entry) => entry.text)
-  const lyricLinesLegacy = lyricsIsTimed ? [] : parseLyricLines(lyrics)
-  // Prefer the tagged parse's line list when we got a tag structure out, but
-  // fall back to the legacy cleaner if the user wrote plain lyrics with no
-  // brackets at all (behaves identically in that case).
-  const effectiveLyricLines = lyricLineTexts.length > 0 ? lyricLineTexts : lyricLinesLegacy
-
-  const safeCast = Array.isArray(cast) ? cast.filter((c) => c?.assetId) : []
-  const defaultCastMember = safeCast[0] || null
-  const safeTargetDuration = Math.max(10, Number(targetDuration) || 30)
-  const safeSongDuration = Math.max(0, Number(songDurationSeconds) || 0)
-  const result = []
-  const coverageRanges = [] // [{ start, end, shotIndex, label, source }]
-  let runningAudioStart = 0
-  let flatShotIndex = 0
-
-  for (const scene of parsed) {
-    for (const scriptShot of scene?.shots || []) {
-      flatShotIndex += 1
-
-      const shotTypeId = resolveMusicVideoShotTypeFromText(scriptShot.shotType) || 'performance'
-      const shotTypeOption = getMusicVideoShotTypeOption(shotTypeId)
-      const { length: clampedLength } = clampMusicVideoShotLength(scriptShot.durationSeconds)
-      const coverageType = String(scriptShot.coverageType || scene?.coverageType || '').trim()
-      const coverageLabel = String(scriptShot.coverageLabel || scene?.coverageLabel || '').trim()
-      const coverageKey = coverageLabel || coverageType || 'primary'
-
-      const lyricMomentHint = String(scriptShot.lyricMoment || '').trim()
-      const startAtRaw = String(scriptShot.startAtRaw || '').trim()
-      const isVocalAlignedShot = Boolean(shotTypeOption?.needsVocalAlignment)
-      const isEnvironmentOrDetailCoverage = coverageType === 'environmental_broll' || coverageType === 'detail_broll'
-      const effectiveLyricMomentHint = isVocalAlignedShot ? lyricMomentHint : ''
-      if (lyricMomentHint && !isVocalAlignedShot) {
-        warnings.push({
-          shotIndex: flatShotIndex,
-          shotLabel: scriptShot.label || `Shot ${flatShotIndex}`,
-          kind: 'broll-lyric-moment-ignored',
-          raw: lyricMomentHint,
-          message: `Shot ${flatShotIndex}${scriptShot.label ? ` (${scriptShot.label})` : ''}: Lyric moment was ignored because b-roll/cutaway shots must not lip-sync.`,
-          severity: 'info',
-        })
-      }
-
-      // Tier 1 — explicit `Start at:` from the script (Phase 8).
-      const explicitStart = startAtRaw ? parseTimeSpecToSeconds(startAtRaw) : null
-      if (startAtRaw && explicitStart === null) {
-        warnings.push({
-          shotIndex: flatShotIndex,
-          shotLabel: scriptShot.label || `Shot ${flatShotIndex}`,
-          kind: 'unparseable-start-at',
-          raw: startAtRaw,
-          message: `Shot ${flatShotIndex}${scriptShot.label ? ` (${scriptShot.label})` : ''}: "Start at: ${startAtRaw}" is not a recognizable time (expected e.g. 0:15, 15s, or 00:00:15,500).`,
-        })
-      }
-
-      // Tier 2 — fuzzy-match the Lyric moment against parsed SRT/LRC.
-      const timedMatch = effectiveLyricMomentHint && hasTimedLyrics
-        ? findTimedLyricLineByText(effectiveLyricMomentHint, timedLyricLines)
-        : null
-
-      // Tier 3 — legacy linear estimate based on plain lyric line index.
-      const lineIdx = effectiveLyricMomentHint && effectiveLyricLines.length > 0
-        ? findLyricLineIndex(effectiveLyricMomentHint, effectiveLyricLines)
-        : -1
-
-      let audioStart
-      let audioStartSource
-      const hasTimedMatch = timedMatch && typeof timedMatch.startSec === 'number'
-      if (isVocalAlignedShot && hasTimedMatch) {
-        audioStart = timedMatch.startSec
-        audioStartSource = 'srt-fuzzy'
-        if (explicitStart !== null) {
-          const drift = Math.abs(explicitStart - timedMatch.startSec)
-          if (drift >= 0.5) {
-            audioStartSource = 'srt-fuzzy-overrode-start-at'
-            warnings.push({
-              shotIndex: flatShotIndex,
-              shotLabel: scriptShot.label || `Shot ${flatShotIndex}`,
-              kind: 'performance-start-at-overridden',
-              raw: startAtRaw,
-              message: `Shot ${flatShotIndex}${scriptShot.label ? ` (${scriptShot.label})` : ''}: performance lip-sync uses SRT timing (${formatSecondsAsMMSS(timedMatch.startSec)}) instead of Start at (${formatSecondsAsMMSS(explicitStart)}) for "${lyricMomentHint}".`,
-              severity: 'info',
-            })
-          }
-        }
-      } else if (explicitStart !== null) {
-        audioStart = explicitStart
-        audioStartSource = 'start-at'
-      } else if (hasTimedMatch) {
-        audioStart = timedMatch.startSec
-        audioStartSource = 'srt-fuzzy'
-      } else if (lineIdx >= 0) {
-        audioStart = estimateLyricLineStartSeconds(lineIdx, effectiveLyricLines.length, safeTargetDuration)
-        audioStartSource = 'lyric-linear'
-      } else {
-        audioStart = runningAudioStart
-        audioStartSource = 'continue'
-      }
-
-      // Artist resolution priority:
-      //   1. Per-shot `Artist:` override from the script
-      //   2. The `[Name]` tag on the matched lyric line (if any)
-      //   3. The first cast member ("default lead"), if a cast exists
-      //   4. No reference (model improvises)
-      //
-      // We short-circuit as soon as a non-empty resolution is produced, so
-      // an explicit `Artist: jane` wins even if the lyric tag says [Rose].
-      let resolvedMembers = []
-      let resolvedSource = ''
-      const artistOverrideRaw = String(scriptShot.artistRaw || '').trim()
-      if (artistOverrideRaw && isEnvironmentOrDetailCoverage) {
-        warnings.push({
-          shotIndex: flatShotIndex,
-          shotLabel: scriptShot.label || `Shot ${flatShotIndex}`,
-          kind: 'artist-ignored-for-non-character-broll',
-          raw: artistOverrideRaw,
-          message: `Shot ${flatShotIndex}${scriptShot.label ? ` (${scriptShot.label})` : ''}: Artist was ignored because environmental/detail b-roll should not attach a performer reference.`,
-          severity: 'info',
-        })
-      } else if (artistOverrideRaw) {
-        const names = splitCastNameList(artistOverrideRaw)
-        const { members, unresolved } = resolveCastMembersFromNameList(names, safeCast)
-        if (members.length > 0) {
-          resolvedMembers = members
-          resolvedSource = 'script-override'
-        }
-        for (const name of unresolved) {
-          warnings.push({
-            shotIndex: flatShotIndex,
-            shotLabel: scriptShot.label || `Shot ${flatShotIndex}`,
-            kind: 'unresolved-artist-override',
-            raw: name,
-            message: `Shot ${flatShotIndex}${scriptShot.label ? ` (${scriptShot.label})` : ''}: "Artist: ${name}" did not match any cast member.`,
-          })
-        }
-      }
-      if (resolvedMembers.length === 0 && !isEnvironmentOrDetailCoverage && lineIdx >= 0) {
-        const tags = taggedLyricLines[lineIdx]?.tags || []
-        if (tags.length > 0) {
-          const { members, unresolved } = resolveCastMembersFromNameList(tags, safeCast)
-          if (members.length > 0) {
-            resolvedMembers = members
-            resolvedSource = 'lyric-tag'
-          }
-          for (const name of unresolved) {
-            warnings.push({
-              shotIndex: flatShotIndex,
-              shotLabel: scriptShot.label || `Shot ${flatShotIndex}`,
-              kind: 'unresolved-lyric-tag',
-              raw: name,
-              message: `Shot ${flatShotIndex}: lyric tag "[${name}]" did not match any cast member.`,
-            })
-          }
-        }
-      }
-      if (resolvedMembers.length === 0 && isVocalAlignedShot && defaultCastMember) {
-        resolvedMembers = [defaultCastMember]
-        resolvedSource = 'default-cast'
-      }
-      // The queue code currently supports up to two reference-image slots
-      // (referenceAssetId1 / referenceAssetId2). If the user specified three+
-      // (e.g. Artist: all with a 4-piece band), we keep slots 1–2 and warn.
-      if (resolvedMembers.length > 2) {
-        const dropped = resolvedMembers.slice(2).map((m) => m?.label || m?.slug).filter(Boolean)
-        warnings.push({
-          shotIndex: flatShotIndex,
-          shotLabel: scriptShot.label || `Shot ${flatShotIndex}`,
-          kind: 'too-many-artists',
-          raw: dropped.join(', '),
-          message: `Shot ${flatShotIndex}: ${resolvedMembers.length} cast members resolved, but only two reference slots are available (${dropped.join(', ')} were dropped).`,
-        })
-      }
-      const slot1 = resolvedMembers[0]?.assetId || null
-      const slot2 = resolvedMembers[1]?.assetId || null
-
-      const videoPrompt = composeMusicShotVideoPrompt({
-        motionPromptRaw: scriptShot.motionPromptRaw || scriptShot.videoBeat,
-        shotTypeOption,
-        lyricMoment: effectiveLyricMomentHint,
-        concept,
-        styleNotes,
-        cameraDirection: scriptShot.cameraDirection,
-      })
-      const referencePrompt = composeMusicShotReferencePrompt({
-        keyframePromptRaw: scriptShot.keyframePromptRaw || scriptShot.imageBeat,
-        shotTypeOption,
-        concept,
-        styleNotes,
-        cameraDirection: scriptShot.cameraDirection,
-      })
-
-      // Each script shot becomes its own scene with exactly one shot, because
-      // the shared storyboard/video pipeline flattens scene → shot → angle
-      // and music videos don't use the scene grouping beyond display labels.
-      const sceneIdStr = `M${flatShotIndex}`
-      const shotIdStr = `${sceneIdStr}_SH1`
-
-      result.push({
-        id: sceneIdStr,
-        index: flatShotIndex,
-        label: scriptShot.label || scene?.label || '',
-        coverageType,
-        coverageLabel,
-        coverageSectionIndex: Number(scene?.coverageSectionIndex || scriptShot?.coverageSectionIndex) || null,
-        coverageSectionLabel: String(scene?.coverageSectionLabel || scriptShot?.coverageSectionLabel || '').trim(),
-        shots: [{
-          id: shotIdStr,
-          index: 1,
-          // Legacy pipeline fields so flattenYoloPlanVariants + the shared
-          // queue code consume this without branching on music vs ad.
-          beat: videoPrompt,
-          imageBeat: referencePrompt,
-          videoBeat: videoPrompt,
-          shotType: '',
-          cameraDirection: String(scriptShot.cameraDirection || ''),
-          durationSeconds: Number(clampedLength.toFixed(2)),
-          takesPerAngle: 1,
-          angles: ['Medium shot'],
-          cameraPresetId: 'auto',
-          // Music-video-specific payload consumed by modifyMusicVideoShotWorkflow.
-          musicShotType: shotTypeId,
-          coverageType,
-          coverageLabel,
-          coverageSectionIndex: Number(scriptShot?.coverageSectionIndex || scene?.coverageSectionIndex) || null,
-          coverageSectionLabel: String(scriptShot?.coverageSectionLabel || scene?.coverageSectionLabel || '').trim(),
-          audioStart: Number(Number(audioStart).toFixed(2)),
-          length: Number(clampedLength.toFixed(2)),
-          shotPrompt: videoPrompt,
-          referenceImagePrompt: referencePrompt,
-          // Resolved per-shot artist references. queueYoloStoryboardVariants
-          // reads these (in music mode) to fill referenceAssetId1/2 before
-          // falling back to the default single-artist field.
-          resolvedArtistAssetIds: [slot1, slot2].filter(Boolean),
-          resolvedArtistSource: resolvedSource,
-          resolvedArtistLabels: resolvedMembers.slice(0, 2).map((m) => m?.label || m?.slug || ''),
-          // Phase 8 timing diagnostics — surfaced in the shot inspector and
-          // consumed by the validation/coverage passes below.
-          audioStartSource,
-          scriptStartAtRaw: startAtRaw,
-          srtMatchedLineIndex: timedMatch ? timedMatch.index : -1,
-          // Diagnostic / editable metadata so future UI can show the raw
-          // script fields back to the user without reparsing.
-          scriptShotLabel: scriptShot.label || '',
-          scriptLyricMoment: lyricMomentHint,
-          scriptLyricLineIndex: lineIdx,
-          scriptArtistRaw: artistOverrideRaw,
-        }],
-      })
-
-      coverageRanges.push({
-        shotIndex: flatShotIndex,
-        label: scriptShot.label || `Shot ${flatShotIndex}`,
-        start: Number(audioStart),
-        end: Number(audioStart) + clampedLength,
-        source: audioStartSource,
-        lyricMoment: lyricMomentHint,
-        srtMatch: timedMatch || null,
-        coverageKey,
-        coverageType,
-        coverageLabel,
-      })
-
-      // Advance the cumulative cursor from wherever this shot actually lands
-      // so unhinted shots that follow will continue from here (not from some
-      // stale previous value). This matters most for mixed scripts that
-      // interleave pinned and continue-from-previous shots.
-      runningAudioStart = Number(audioStart) + clampedLength
-    }
-  }
-
-  // ============ Phase 8c — validation pass =============================
-  //
-  // All three checks push into the same `warnings` array with distinct
-  // `kind` values so the UI can group or filter later. They're intentionally
-  // non-fatal: a bad coverage ratio still lets the user click Build / Run,
-  // because sometimes "leave gaps on purpose" (e.g. instrumental breaks) is
-  // what the user wants.
-
-  // 1) Coverage / gap summary — only meaningful once we know the song length.
-  const coverageGroups = new Map()
-  for (const range of coverageRanges) {
-    const key = String(range.coverageKey || 'primary')
-    if (!coverageGroups.has(key)) {
-      coverageGroups.set(key, {
-        key,
-        label: String(range.coverageLabel || range.coverageType || '').trim(),
-        ranges: [],
-      })
-    }
-    coverageGroups.get(key).ranges.push(range)
-  }
-
-  if (safeSongDuration > 0 && coverageGroups.size > 1) {
-    for (const group of coverageGroups.values()) {
-      const gaps = computeCoverageGaps(
-        group.ranges.map((r) => ({ start: r.start, end: r.end })),
-        safeSongDuration,
-        0.75
-      )
-      const coveredSeconds = group.ranges.reduce(
-        (acc, r) => acc + Math.max(0, Math.min(r.end, safeSongDuration) - Math.max(0, r.start)),
-        0
-      )
-      const coveragePct = Math.round((coveredSeconds / safeSongDuration) * 100)
-      const labelPrefix = group.label ? `${group.label}: ` : ''
-      warnings.push({
-        shotIndex: 0,
-        shotLabel: group.label,
-        kind: 'coverage-summary',
-        raw: '',
-        message: `${labelPrefix}Plan covers ${formatSecondsAsMMSS(coveredSeconds)} of your ${formatSecondsAsMMSS(safeSongDuration)} song (${coveragePct}%).${
-          gaps.length > 0
-            ? ` Gaps: ${gaps.map((g) => `${formatSecondsAsMMSS(g.start)}-${formatSecondsAsMMSS(g.end)}`).join(', ')}.`
-            : ' No gaps.'
-        }`,
-        severity: gaps.length === 0 ? 'info' : coveragePct >= 90 ? 'info' : 'warning',
-        gaps,
-        coveredSeconds,
-        songDuration: safeSongDuration,
-        coveragePct,
-        coverageKey: group.key,
-        coverageLabel: group.label,
-      })
-    }
-  }
-
-  if (safeSongDuration > 0 && coverageRanges.length > 0 && coverageGroups.size <= 1) {
-    const gaps = computeCoverageGaps(
-      coverageRanges.map((r) => ({ start: r.start, end: r.end })),
-      safeSongDuration,
-      0.75 // ignore gaps shorter than 0.75s — noise
-    )
-    const coveredSeconds = coverageRanges.reduce(
-      (acc, r) => acc + Math.max(0, Math.min(r.end, safeSongDuration) - Math.max(0, r.start)),
-      0
-    )
-    const coveragePct = Math.round((coveredSeconds / safeSongDuration) * 100)
-    warnings.push({
-      shotIndex: 0,
-      shotLabel: '',
-      kind: 'coverage-summary',
-      raw: '',
-      message: `Plan covers ${formatSecondsAsMMSS(coveredSeconds)} of your ${formatSecondsAsMMSS(safeSongDuration)} song (${coveragePct}%).${
-        gaps.length > 0
-          ? ` Gaps: ${gaps.map((g) => `${formatSecondsAsMMSS(g.start)}–${formatSecondsAsMMSS(g.end)}`).join(', ')}.`
-          : ' No gaps.'
-      }`,
-      severity: gaps.length === 0 ? 'info' : coveragePct >= 90 ? 'info' : 'warning',
-      gaps,
-      coveredSeconds,
-      songDuration: safeSongDuration,
-      coveragePct,
-    })
-  }
-
-  // 2) Lyric-moment cross-check — for each shot that has BOTH a Start at:
-  //    and a Lyric moment that matched a timed line, we can compare them.
-  //    Drift above 1s is suspicious; drift above 2.5s almost always means
-  //    the LLM got the timing wrong.
-  for (const range of coverageRanges) {
-    if (range.source !== 'start-at') continue
-    if (!range.lyricMoment || !range.srtMatch) continue
-    const drift = Math.abs(range.start - range.srtMatch.startSec)
-    if (drift >= 1.0) {
-      warnings.push({
-        shotIndex: range.shotIndex,
-        shotLabel: range.label,
-        kind: 'lyric-timing-drift',
-        raw: '',
-        message: `Shot ${range.shotIndex}: Start at (${formatSecondsAsMMSS(range.start)}) disagrees with SRT timing for "${range.lyricMoment}" (${formatSecondsAsMMSS(range.srtMatch.startSec)}) by ${drift.toFixed(1)}s.`,
-        severity: drift >= 2.5 ? 'warning' : 'info',
-      })
-    }
-  }
-
-  // 3) Overlap detector — any two shots whose [start, end] intervals
-  //    intersect. Adjacent ranges that only touch (a.end === b.start) are
-  //    fine. We compare every pair so the warning list stays informative
-  //    even when three+ shots stack up.
-  for (const group of coverageGroups.values()) {
-    const sortedRanges = [...group.ranges].sort((a, b) => a.start - b.start)
-    for (let i = 0; i < sortedRanges.length - 1; i += 1) {
-      const a = sortedRanges[i]
-      const b = sortedRanges[i + 1]
-      if (b.start < a.end - 0.01) {
-        const overlap = Math.min(a.end, b.end) - b.start
-        const labelPrefix = group.label ? `${group.label}: ` : ''
-        warnings.push({
-          shotIndex: b.shotIndex,
-          shotLabel: b.label,
-          kind: 'shot-overlap',
-          raw: '',
-          message: `${labelPrefix}Shot ${b.shotIndex} (${formatSecondsAsMMSS(b.start)}) overlaps Shot ${a.shotIndex} (ends ${formatSecondsAsMMSS(a.end)}) by ${overlap.toFixed(1)}s.`,
-          severity: 'warning',
-          coverageKey: group.key,
-          coverageLabel: group.label,
-        })
-      }
-    }
-  }
-
-  return { scenes: result, warnings }
-}
-
-/**
- * Short display badge for a pass type. Used on alt-script tabs so the user
- * can tell "alt performance" from "environmental b-roll" at a glance.
- */
-function getMusicVideoPassBadge(passType) {
-  switch (passType) {
-    case 'alt_performance':     return 'ALT'
-    case 'environmental_broll': return 'ENV'
-    case 'detail_broll':        return 'DET'
-    default:                    return '??'
-  }
-}
-
-/**
- * Human-readable name for a pass type, used in tooltips and header labels.
- */
-function getMusicVideoPassDisplayName(passType) {
-  switch (passType) {
-    case 'alt_performance':     return 'Alt Performance'
-    case 'environmental_broll': return 'Environmental B-roll'
-    case 'detail_broll':        return 'Detail B-roll'
-    default:                    return 'Alt Pass'
-  }
-}
-
-const MUSIC_VIDEO_TIMELINE_ASSEMBLY_MODE = 'music-video-easy-mode'
-const AD_TIMELINE_ASSEMBLY_MODE = 'ad-easy-mode'
-
-function getAdVideoVariantWorkflowKey(variantKey, workflowId) {
-  const key = String(variantKey || '').trim()
-  const workflow = String(workflowId || '').trim()
-  return key && workflow ? `${key}::${workflow}` : ''
-}
-
-function getMusicVideoVariantWorkflowKey(variantKey, workflowId) {
-  const key = String(variantKey || '').trim()
-  const workflow = String(workflowId || '').trim()
-  return key && workflow ? `${key}::${workflow}` : ''
-}
-
-function buildGeneratedEditTimelineName(prefix, detail = '') {
-  const safePrefix = String(prefix || 'Generated Edit').replace(/\s+/g, ' ').trim()
-  const safeDetail = String(detail || '')
-    .replace(/\.[a-z0-9]{2,5}$/i, '')
-    .replace(/[<>:"/\\|?*\u0000-\u001F]/g, ' ')
-    .replace(/\s+/g, ' ')
-    .trim()
-  const name = safeDetail ? `${safePrefix} - ${safeDetail}` : safePrefix
-  return name.slice(0, 80)
-}
-
-async function ensureGeneratedEditTimeline({ name, width, height, fps, color = null } = {}) {
-  const projectState = useProjectStore.getState()
-  if (!projectState.currentProject) {
-    return { ok: false, message: 'Open or create a project before assembling an edit timeline.' }
-  }
-
-  const timelineName = buildGeneratedEditTimelineName(name || 'Generated Edit')
-  const timelines = projectState.currentProject.timelines || []
-  let timeline = timelines.find((candidate) => candidate?.name === timelineName) || null
-  if (!timeline) {
-    timeline = projectState.createTimeline({
-      name: timelineName,
-      width: Number(width) || null,
-      height: Number(height) || null,
-      fps: Number(fps) || null,
-      color,
-    })
-  }
-  if (!timeline?.id) {
-    return { ok: false, message: `Could not create timeline "${timelineName}".` }
-  }
-
-  const freshProjectState = useProjectStore.getState()
-  if (freshProjectState.currentTimelineId !== timeline.id) {
-    const switched = await freshProjectState.switchTimeline(timeline.id)
-    if (!switched) {
-      return { ok: false, message: `Could not switch to timeline "${timelineName}".` }
-    }
-  }
-
-  return { ok: true, timeline, timelineName }
-}
-
-function normalizeMusicVideoCoverageTrackKey(value = '') {
-  const text = String(value || '').trim().toLowerCase()
-  return text
-    .replace(/[^a-z0-9]+/g, '-')
-    .replace(/^-+|-+$/g, '')
-    || 'main-sequence'
-}
-
-function getMusicVideoTimelineCoverageLabel(coverage = {}, fallback = '') {
-  const explicitLabel = String(coverage?.label || '').trim()
-  if (explicitLabel) return explicitLabel
-  const type = String(coverage?.type || fallback || '').trim()
-  switch (type) {
-    case 'main_sequence': return 'Main sequence'
-    case 'performance_pass': return 'Performance pass'
-    case 'story_broll': return 'Story b-roll'
-    case 'environmental_broll': return 'Environmental b-roll'
-    case 'detail_broll': return 'Detail inserts'
-    default:
-      return String(fallback || type || 'Main sequence')
-        .replace(/_/g, ' ')
-        .replace(/\b\w/g, (char) => char.toUpperCase())
-  }
-}
-
-function getMusicVideoTimelineTrackName(coverage = {}, fallback = '') {
-  return `MV - ${getMusicVideoTimelineCoverageLabel(coverage, fallback)}`
-}
-
-function hasMusicVideoCoverageSectionHeaders(script = '') {
-  return /(?:^|\n)\s*(?:coverage|pass)\s+\d+\s*[:\-]/i.test(String(script || ''))
-}
-
-/**
- * Derive a sensible default label for a newly-created alt script slot.
- *
- * For alt_performance we fold in the user's variant descriptor so the tab
- * reads as "Alt: Volvo night" instead of generic "Alt Performance". For the
- * b-roll passes we number duplicates so "Env", "Env #2", "Env #3" can coexist
- * — useful when you want to experiment with different environmental angles.
- */
-function deriveAltScriptLabel(passType, variantDescriptor, existingScripts) {
-  const trimmedVariant = String(variantDescriptor || '').trim()
-
-  if (passType === 'alt_performance') {
-    if (trimmedVariant) {
-      // Clip to a tab-friendly length, trimming on a word boundary when we can.
-      const maxLen = 32
-      let clipped = trimmedVariant.slice(0, maxLen)
-      if (trimmedVariant.length > maxLen) {
-        const lastSpace = clipped.lastIndexOf(' ')
-        if (lastSpace > 12) clipped = clipped.slice(0, lastSpace)
-        clipped = `${clipped.trim()}…`
-      }
-      return `Alt: ${clipped}`
-    }
-    return dedupeLabel('Alt Performance', existingScripts)
-  }
-
-  const base = passType === 'environmental_broll' ? 'Environmental' : 'Detail'
-  return dedupeLabel(base, existingScripts)
-}
-
-function dedupeLabel(base, existingScripts) {
-  const existing = Array.isArray(existingScripts) ? existingScripts : []
-  const taken = new Set(existing.map((s) => String(s?.label || '').toLowerCase()))
-  if (!taken.has(base.toLowerCase())) return base
-  for (let n = 2; n < 500; n += 1) {
-    const candidate = `${base} #${n}`
-    if (!taken.has(candidate.toLowerCase())) return candidate
-  }
-  return `${base} #${Date.now()}`
-}
-
-function makeAltScriptId() {
-  return `alt-script-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`
-}
-
-/**
- * Supported music-video prompt "passes". A pass is a full script pointed at
- * the same song timeline but serving a different editorial purpose — think
- * of it like a second unit shoot. The master pass is the backbone; the alt
- * passes give you cutaway coverage that layers on top in the NLE.
- *
- *   - master:              performance-driven backbone script (the default)
- *   - alt_performance:     second performance of the song in a different
- *                          setting (car, rooftop, etc.) to intercut with
- *                          the master. Requires a variantDescriptor.
- *   - environmental_broll: no-performer b-roll of world/atmosphere, tiles
- *                          the master's timings for frame-accurate layering.
- *   - detail_broll:        macro/insert b-roll, subdivides longer master
- *                          beats into shorter textural shots.
- */
-const MUSIC_VIDEO_PROMPT_PASSES = Object.freeze([
-  'master',
-  'alt_performance',
-  'environmental_broll',
-  'detail_broll',
-])
-
-function normalizeMusicVideoCoveragePlan(coveragePlan) {
-  if (!coveragePlan || typeof coveragePlan !== 'object') return null
-  const rawSections = Array.isArray(coveragePlan.sections) ? coveragePlan.sections : []
-  const sections = rawSections
-    .map((section, index) => {
-      const type = String(section?.type || '').trim() || 'main_sequence'
-      const label = String(section?.label || '').trim() || `Coverage ${index + 1}`
-      const intent = String(section?.intent || '').trim()
-      return { type, label, intent }
-    })
-    .filter((section) => section.label)
-  if (sections.length <= 1) return null
-  return {
-    sections,
-    performancePassCount: Math.max(0, Number(coveragePlan.performancePassCount) || 0),
-    includeStoryBroll: Boolean(coveragePlan.includeStoryBroll),
-    includeEnvironmentalBroll: Boolean(coveragePlan.includeEnvironmentalBroll),
-    includeDetailBroll: Boolean(coveragePlan.includeDetailBroll),
-  }
-}
-
-function buildMusicVideoCoveragePlanPrompt(coveragePlan) {
-  const plan = normalizeMusicVideoCoveragePlan(coveragePlan)
-  if (!plan) return ''
-  const lines = [
-    'Coverage plan:',
-    'Return ONE combined script containing these coverage sections in this exact order. Do not return separate files.',
-    'Each coverage section contains normal Shot blocks. Every shot still needs Start at, Shot type, Keyframe prompt, Motion prompt, Camera, and Length.',
-    'Every non-performance-only coverage section must cover the full audio duration, not only the span containing lyrics. If the final lyric ends before the music ends, continue with outro/instrumental b-roll until the song ends.',
-    'B-roll, environmental, and detail coverage must tile as adjacent video clips: each shot has a Start at, and its Length should end exactly at the next shot Start at. The final shot must end at the full audio duration.',
-    'B-roll shot starts must NOT be constrained to lyric/SRT offsets. Use lyric timings only as emotional/story landmarks, then create continuous b-roll coverage between and beyond those lyric moments.',
-    'Do not write one long take for any pass. Break every pass into 2-8 second clips aligned to the song timing.',
-    'Use the exact Coverage type and Coverage label fields shown below so Velorn can group the shots later.',
-  ]
-  plan.sections.forEach((section, index) => {
-    lines.push(`  Coverage ${index + 1}: ${section.label}`)
-    lines.push(`    Coverage type: ${section.type}`)
-    lines.push(`    Coverage label: ${section.label}`)
-    if (section.intent) lines.push(`    Purpose: ${section.intent}`)
-    if (section.type === 'performance_pass') {
-      lines.push('    Shot rule: use only performance or performance_wide shots for lyric/vocal moments. Keep Artist and Lyric moment fields on every shot. Use exact SRT lyric starts. It is OK and expected for this pass to have gaps during instrumental or non-vocal sections.')
-    } else if (section.type === 'story_broll') {
-      lines.push('    Shot rule: use b_roll shots for a coherent start-middle-end story across the full song timeline; include Artist only for visible non-singing cast narrative moments, and omit Artist for places, objects, or atmosphere.')
-    } else if (section.type === 'environmental_broll') {
-      lines.push('    Shot rule: use b_roll shots only across the full song timeline. Show places, atmosphere, empty rooms, exterior locations, weather, signage, vehicles, landscapes, and environmental texture. Do not include Artist, visible performers, or lip-sync.')
-    } else if (section.type === 'detail_broll') {
-      lines.push('    Shot rule: use b_roll shots only across the full song timeline; focus on short macro/detail inserts, textures, props, instruments, hands, and atmosphere. Do not include Artist unless the shot is explicitly a story_broll cast moment.')
-    } else {
-      lines.push('    Shot rule: this is the primary sequence and may mix performance, performance_wide, and b_roll based on the song.')
-    }
-  })
-  return lines.join('\n')
-}
-
-/**
- * Build a single clipboard-ready prompt the user can paste into an LLM
- * (Claude, GPT, Gemini, etc.) to produce a timing-correct director script
- * for the music-video mode.
- *
- * The prompt bundles together:
- *   - Role + goal statement (pass-specific)
- *   - Song + target duration context
- *   - Cast roster (with slugs the LLM should use in Artist: fields)
- *   - Concept / style notes
- *   - Full lyrics and, if available, an SRT/LRC with real timings
- *   - Pass-specific rules (on top of the universal format rules)
- *   - (Alt passes only) the current master script as a timing/lyric anchor
- *   - A strict format spec the LLM must return verbatim
- *
- * We keep every section labeled so the LLM can see which parts of its
- * output need to quote verbatim (the SRT, the master timings) versus
- * synthesize fresh (the shots).
- */
-function buildMusicVideoLLMPrompt(options = {}) {
-  const {
-    songName = '',
-    songDurationSeconds = 0,
-    targetDuration = 30,
-    concept = '',
-    styleNotes = '',
-    lyrics = '',
-    cast = [],
-    pass = 'master',
-    variantDescriptor = '',
-    masterScript = '',
-    coveragePlan = null,
-  } = options
-
-  const effectivePass = MUSIC_VIDEO_PROMPT_PASSES.includes(pass) ? pass : 'master'
-  const effectiveCoveragePlan = effectivePass === 'master'
-    ? normalizeMusicVideoCoveragePlan(coveragePlan)
-    : null
-
-  // Detect whether the single lyrics blob is plain text or timed (SRT/LRC).
-  // This flips the section label so the LLM knows whether the timings are
-  // authoritative (quote verbatim into `Start at:`) or need to be estimated
-  // evenly across the song.
-  const lyricsFormat = detectTimedLyricsFormat(lyrics)
-  const lyricsIsTimed = lyricsFormat === 'srt' || lyricsFormat === 'lrc'
-
-  const sections = []
-
-  // Pass-specific intro — tells the LLM which editorial job this script is
-  // serving so it doesn't just rehash the master performance.
-  const roleIntro = buildMusicVideoPassIntro(effectivePass, variantDescriptor)
-  sections.push(roleIntro)
-  sections.push('Return ONLY the script in the exact format shown at the bottom. Do not include commentary, headers, or explanations outside the script.')
-
-  const songMeta = []
-  if (songName) songMeta.push(`Song: ${songName}`)
-  if (songDurationSeconds > 0) songMeta.push(`Song length: ${formatSecondsAsMMSS(songDurationSeconds)} (${songDurationSeconds.toFixed(1)}s)`)
-  if (songDurationSeconds > 0) {
-    songMeta.push(`Director script length: cover the full song through approximately ${formatSecondsAsMMSS(songDurationSeconds)} (${songDurationSeconds.toFixed(1)}s).`)
-  } else {
-    songMeta.push(`Target music-video length: ~${targetDuration}s (used because no song duration is available yet).`)
-  }
-  sections.push(songMeta.join('\n'))
-
-  // B-roll-only passes don't need the cast roster — there are no performers
-  // to reference. Keeping it out of the prompt avoids tempting the LLM to
-  // slip in an Artist: line on a b_roll shot.
-  const isBrollOnlyPass = effectivePass === 'environmental_broll' || effectivePass === 'detail_broll'
-  if (!isBrollOnlyPass) {
-    if (Array.isArray(cast) && cast.length > 0) {
-      const castBlock = ['Cast — use these exact slugs in the Artist: field:']
-      for (const c of cast) {
-        const slug = c?.slug || ''
-        const label = c?.label || slug || 'Artist'
-        const roleLabel = getMusicVideoCastRoleLabel(c?.role)
-        const role = roleLabel ? ` (${roleLabel})` : ''
-        const notes = String(c?.notes || c?.voiceNotes || '').trim()
-        castBlock.push(`  - ${slug}: ${label}${role}${notes ? ` — ${notes}` : ''}`)
-      }
-      castBlock.push('For duets, use "Artist: slug1, slug2". For the full cast, use "Artist: all".')
-      sections.push(castBlock.join('\n'))
-    } else {
-      sections.push('Cast: (no cast defined — you may omit the Artist: field entirely, or use "Artist: artist" as a generic slot).')
-    }
-  }
-
-  if (concept.trim()) {
-    sections.push(`Concept / story:\n${concept.trim()}`)
-  }
-  if (styleNotes.trim()) {
-    sections.push(`Song style / visual look notes:\n${styleNotes.trim()}`)
-  }
-
-  if (lyricsIsTimed) {
-    const formatLabel = lyricsFormat.toUpperCase()
-    sections.push(`Lyrics (${formatLabel} — authoritative timings, quote these exact times for "Start at:"):\n${lyrics.trim()}`)
-  } else if (lyrics.trim()) {
-    sections.push(`Lyrics (plain text — no timings provided, estimate evenly across the song):\n${lyrics.trim()}`)
-  } else {
-    sections.push('Lyrics: (none provided — feel free to write an instrumental-style script; use "Shot type: b_roll" for every shot).')
-  }
-
-  // Universal format rules — these apply regardless of pass.
-  const coveragePlanPrompt = effectiveCoveragePlan
-    ? buildMusicVideoCoveragePlanPrompt(effectiveCoveragePlan)
-    : ''
-  if (coveragePlanPrompt) sections.push(coveragePlanPrompt)
-
-  const fullTimelineDuration = Math.max(Number(songDurationSeconds) || 0, Number(targetDuration) || 0)
-  const timelineRules = fullTimelineDuration > 0 ? [
-    `  - The script timeline MUST cover the full audio duration through approximately ${formatSecondsAsMMSS(fullTimelineDuration)} (${fullTimelineDuration.toFixed(1)}s).`,
-    '  - Lyrics/SRT lines are timing anchors for vocal moments only; the last lyric is NOT the end of the music video unless it also reaches the full audio duration.',
-    '  - If the song continues after the final lyric, fill the outro/instrumental tail with b_roll or non-singing performance_wide shots. Omit Lyric moment during those sections.',
-    '  - For b-roll/environment/detail coverage, treat each Start at as a clip boundary: Length must equal the time until the next shot starts, so clips butt together cleanly in the timeline with no manual moving.',
-    '  - The final shot should end at, or slightly after, the full song duration. Do not stop the plan at the final lyric line.',
-  ].join('\n') : ''
-  if (timelineRules) sections.push(timelineRules)
-
-  const rules = [
-    'Rules:',
-    '  0. The returned script must be self-contained. Put the story, setting, wardrobe, lighting, color, continuity, and camera language directly inside each shot block.',
-    '  1. Every shot MUST include a "Start at:" field with a time like "0:15" or "15.5s". If you pasted SRT/LRC, use the exact start of the matching line.',
-    '  2. Every shot MUST include "Length:" in seconds (between 2 and 8 — LTX 2.3 works best here).',
-    '  3. Main sequence and b-roll/detail/environment sections MUST tile the full song/audio duration with no gaps, including intro, instrumental breaks, and any outro after the final lyric. Performance-only passes may leave gaps during instrumental or non-vocal sections.',
-    '  3a. For b-roll/detail/environment sections, every shot Length MUST be calculated from the next shot boundary: current Length = next Start at - current Start at. For the final shot, Length = full song duration - final Start at. Avoid overlaps and avoid uncovered dark gaps.',
-    '  4. "Shot type:" must be one of: performance, performance_wide, b_roll. Use performance/performance_wide when the singer\'s face is visible and lip-syncing; use b_roll for everything else.',
-    '  4a. A b_roll shot may include Artist only as a visual/non-singing reference in story_broll or main_sequence coverage. If a band/performance cast member is singing or mouthing lyrics, the shot type MUST be performance or performance_wide, not b_roll.',
-    '  4b. Environmental_broll and detail_broll shots MUST omit Artist. They should be places, props, textures, hands, silhouettes, or atmosphere, not assigned performer portraits.',
-    '  5. For vocal lines, add "Lyric moment:" quoting the specific lyric line. For instrumentals or b_roll, omit Lyric moment.',
-    '  6. Use "Artist:" to pick which cast member appears only when that person is visibly present. Omit when the shot is b_roll with no performer visible.',
-    '  7. "Keyframe prompt:" describes the opening still and must include location, subject, wardrobe/props, lighting, color palette, composition, and the subject\'s readable emotional state when a person appears.',
-    '  8. "Motion prompt:" describes what moves in the clip: lip-sync/performance action, character movement, camera movement, atmosphere, and any story action. Include camera motion and character blocking/emotion, not just a static description.',
-    '  9. Keep wardrobe, location, and lighting consistent across adjacent shots unless the script deliberately calls for a hard cut.',
-    '  10. Do NOT invent lyrics. If the song is instrumental at a given moment, omit Lyric moment for that shot.',
-  ]
-  sections.push(rules.join('\n'))
-
-  // Pass-specific rules layer on top of the universal ones. For the master
-  // pass this is a no-op; for alt passes it's where we constrain shot types,
-  // inherit timings, and forbid copying the master's imagery.
-  const passRules = buildMusicVideoPassRules(effectivePass, variantDescriptor)
-  if (passRules) sections.push(passRules)
-
-  // For alt passes, feed the current master script in so the LLM can anchor
-  // timings + lyric moments without us having to re-emit the SRT separately.
-  if (effectivePass !== 'master' && masterScript.trim()) {
-    sections.push(`Master performance script (for timing and lyric reference ONLY — do NOT copy shots or imagery):\n${masterScript.trim()}`)
-  }
-
-  sections.push(buildMusicVideoPassFormatSpec(effectivePass, effectiveCoveragePlan))
-
-  return sections.join('\n\n')
-}
-
-function getPlainMusicLyricLines(rawLyrics = '') {
-  const format = detectTimedLyricsFormat(rawLyrics)
-  if (format === 'srt' || format === 'lrc' || format === 'empty') return []
-  const taggedLines = parseLyricsWithTags(rawLyrics)
-    .map((entry) => String(entry?.text || '').trim())
-    .filter(Boolean)
-  const lines = taggedLines.length > 0 ? taggedLines : parseLyricLines(rawLyrics)
-  return lines
-    .map((line) => String(line || '').trim())
-    .filter((line) => line && !line.startsWith('#'))
-}
-
-function interpolateCueBoundary(cues = [], position = 0) {
-  if (!Array.isArray(cues) || cues.length === 0) return 0
-  const sorted = cues
-    .map((cue) => ({
-      start: Number(cue?.start) || 0,
-      end: Number(cue?.end) || 0,
-    }))
-    .filter((cue) => cue.end > cue.start)
-    .sort((a, b) => a.start - b.start)
-  if (sorted.length === 0) return 0
-
-  const clamped = Math.max(0, Math.min(sorted.length, Number(position) || 0))
-  const lower = Math.floor(clamped)
-  const fraction = clamped - lower
-  if (lower <= 0) {
-    return sorted[0].start + (sorted[0].end - sorted[0].start) * fraction
-  }
-  if (lower >= sorted.length) return sorted[sorted.length - 1].end
-  const prevEnd = sorted[lower - 1].end
-  const nextStart = sorted[lower].start
-  return prevEnd + (nextStart - prevEnd) * fraction
-}
-
-function tokenizeLyricsForTiming(value = '') {
-  return String(value || '')
-    .toLowerCase()
-    .normalize('NFD')
-    .replace(/[\u0300-\u036f]/g, '')
-    .replace(/[^\p{L}\p{N}\s]/gu, ' ')
-    .split(/\s+/)
-    .filter((token) => token.length > 1)
-}
-
-function levenshteinDistance(a = '', b = '') {
-  const left = String(a || '')
-  const right = String(b || '')
-  if (left === right) return 0
-  if (!left) return right.length
-  if (!right) return left.length
-
-  const prev = Array.from({ length: right.length + 1 }, (_, index) => index)
-  const curr = Array(right.length + 1).fill(0)
-  for (let i = 1; i <= left.length; i += 1) {
-    curr[0] = i
-    for (let j = 1; j <= right.length; j += 1) {
-      const cost = left[i - 1] === right[j - 1] ? 0 : 1
-      curr[j] = Math.min(
-        prev[j] + 1,
-        curr[j - 1] + 1,
-        prev[j - 1] + cost
-      )
-    }
-    for (let j = 0; j <= right.length; j += 1) prev[j] = curr[j]
-  }
-  return prev[right.length]
-}
-
-function tokenSimilarity(a = '', b = '') {
-  const left = String(a || '')
-  const right = String(b || '')
-  if (!left || !right) return 0
-  if (left === right) return 1
-  const maxLen = Math.max(left.length, right.length)
-  if (maxLen <= 2) return left === right ? 1 : 0
-  return 1 - (levenshteinDistance(left, right) / maxLen)
-}
-
-function tokensMatchForTiming(lyricToken = '', asrToken = '') {
-  const left = String(lyricToken || '')
-  const right = String(asrToken || '')
-  if (!left || !right) return false
-  if (left === right) return true
-  if (left.length <= 2 || right.length <= 2) return false
-  return tokenSimilarity(left, right) >= 0.78
-}
-function scoreCueTextMatch(lyricText = '', cueTexts = []) {
-  const lyricTokens = tokenizeLyricsForTiming(lyricText)
-  if (lyricTokens.length === 0) return 0
-  const cueTokenSet = new Set(tokenizeLyricsForTiming(cueTexts.join(' ')))
-  if (cueTokenSet.size === 0) return 0
-  let hits = 0
-  for (const token of lyricTokens) {
-    if (cueTokenSet.has(token)) hits += 1
-  }
-  return hits / lyricTokens.length
-}
-
-function findBestCueSpanForLyric(line = '', cues = [], cursor = 0, expectedPosition = 0, expectedSpan = 1) {
-  const cueCount = Array.isArray(cues) ? cues.length : 0
-  if (cueCount === 0) return null
-  const spanHint = Math.max(1, Math.round(expectedSpan) || 1)
-  const minStart = Math.max(cursor, Math.floor(expectedPosition) - 2)
-  const maxStart = Math.min(cueCount - 1, Math.ceil(expectedPosition) + 4)
-  let best = null
-  for (let start = minStart; start <= maxStart; start += 1) {
-    const minSpan = Math.max(1, spanHint - 1)
-    const maxSpan = Math.max(minSpan, spanHint + 2)
-    for (let span = minSpan; span <= maxSpan; span += 1) {
-      const end = Math.min(cueCount - 1, start + span - 1)
-      const cueTexts = cues.slice(start, end + 1).map((cue) => cue?.text || '')
-      const score = scoreCueTextMatch(line, cueTexts)
-      if (!best || score > best.score) {
-        best = { startIndex: start, endIndex: end, score }
-      }
-    }
-  }
-  return best && best.score >= 0.25 ? best : null
-}
-
-function normalizeAsrWordsForLyricTiming(asrWords = []) {
-  return (Array.isArray(asrWords) ? asrWords : [])
-    .map((word, index) => {
-      const text = String(word?.text || '').trim()
-      const tokens = tokenizeLyricsForTiming(text)
-      const start = Number(word?.start)
-      const end = Number(word?.end)
-      if (!text || tokens.length === 0 || !Number.isFinite(start) || !Number.isFinite(end)) return null
-      return {
-        index,
-        text,
-        tokens,
-        start,
-        end: end > start ? end : start + 0.08,
-      }
-    })
-    .filter(Boolean)
-    .sort((a, b) => a.start - b.start)
-}
-
-function median(values = []) {
-  const nums = values
-    .map((value) => Number(value))
-    .filter((value) => Number.isFinite(value))
-    .sort((a, b) => a - b)
-  if (nums.length === 0) return null
-  const mid = Math.floor(nums.length / 2)
-  return nums.length % 2 ? nums[mid] : (nums[mid - 1] + nums[mid]) / 2
-}
-
-function estimatePrefixStartFromLookbehind(words = [], firstWordIndex = 0, lyricTokens = [], firstTokenIndex = 0, typicalWordDuration = 0.45, cursor = 0) {
-  const firstWord = words[firstWordIndex]
-  if (!firstWord || firstTokenIndex <= 0) return firstWord?.start ?? 0
-
-  const skippedLyricTokens = lyricTokens.slice(0, firstTokenIndex)
-  const prefixDuration = Math.max(0.7, skippedLyricTokens.length * Math.max(0.65, typicalWordDuration))
-  const baselineStart = Math.max(0, firstWord.start - prefixDuration)
-  const joinedSkippedLyrics = skippedLyricTokens.join('')
-  const lookbehindStart = Math.max(cursor, firstWordIndex - Math.max(5, skippedLyricTokens.length + 3))
-  let best = null
-
-  for (let i = lookbehindStart; i < firstWordIndex; i += 1) {
-    const word = words[i]
-    if (!word) continue
-    const gap = firstWord.start - word.end
-    if (gap < -0.05 || gap > 1.6) continue
-
-    const duration = Math.max(0, word.end - word.start)
-    const tokenSimilarityScore = Math.max(
-      0,
-      ...word.tokens.flatMap((asrToken) => (
-        skippedLyricTokens.map((lyricToken) => tokenSimilarity(lyricToken, asrToken))
-      )),
-      ...word.tokens.map((asrToken) => tokenSimilarity(joinedSkippedLyrics, asrToken))
-    )
-    const durationScore = duration >= 0.18
-      ? Math.min(1, duration / Math.max(0.5, prefixDuration))
-      : 0
-    const proximityScore = Math.max(0, 1 - (gap / 1.6))
-    const indexDistancePenalty = (firstWordIndex - i - 1) * 0.05
-    const score = tokenSimilarityScore * 0.55 + durationScore * 0.3 + proximityScore * 0.15 - indexDistancePenalty
-
-    if (!best || score > best.score) {
-      best = { word, duration, gap, tokenSimilarityScore, score }
-    }
-  }
-
-  if (!best || best.score < 0.4) return baselineStart
-
-  // Sung or hummed lead-ins are often collapsed into one long, wrong ASR token.
-  // Use the tail of that token for the missing lyric prefix instead of pulling
-  // the cue all the way back to the start of the vocalisation.
-  const fromPreviousTail = Math.max(best.word.start, best.word.end - prefixDuration)
-  if (best.tokenSimilarityScore >= 0.45 || best.duration >= 1.25) {
-    return Math.min(baselineStart, fromPreviousTail)
-  }
-
-  return baselineStart
-}
-
-function findBestWordSpanForLyric(line = '', asrWords = [], cursor = 0) {
-  const lyricTokens = tokenizeLyricsForTiming(line)
-  const words = normalizeAsrWordsForLyricTiming(asrWords)
-  if (lyricTokens.length === 0 || words.length === 0) return null
-
-  const startLimit = Math.min(words.length, Math.max(0, cursor) + 80)
-  let best = null
-
-  for (let skip = 0; skip <= Math.min(3, lyricTokens.length - 1); skip += 1) {
-    for (let startWordIndex = Math.max(0, cursor); startWordIndex < startLimit; startWordIndex += 1) {
-      let wordIndex = startWordIndex
-      const matches = []
-
-      for (let tokenIndex = skip; tokenIndex < lyricTokens.length; tokenIndex += 1) {
-        let foundIndex = -1
-        const searchLimit = Math.min(words.length, wordIndex + 28)
-        for (let i = wordIndex; i < searchLimit; i += 1) {
-          if (words[i].tokens.some((asrToken) => tokensMatchForTiming(lyricTokens[tokenIndex], asrToken))) {
-            foundIndex = i
-            break
-          }
-        }
-        if (foundIndex < 0) continue
-        matches.push({ tokenIndex, wordIndex: foundIndex })
-        wordIndex = foundIndex + 1
-      }
-
-      if (matches.length === 0) continue
-      const first = matches[0]
-      const last = matches[matches.length - 1]
-      const matchedRatio = matches.length / lyricTokens.length
-      const spanWordCount = Math.max(1, last.wordIndex - first.wordIndex + 1)
-      const density = matches.length / spanWordCount
-      const skippedPrefixPenalty = first.tokenIndex * 0.08
-      const distancePenalty = Math.max(0, first.wordIndex - cursor) * 0.003
-      const score = matchedRatio * 0.75 + density * 0.25 - skippedPrefixPenalty - distancePenalty
-
-      if (!best || score > best.score) {
-        best = { score, first, last, matches, words, lyricTokens }
-      }
-    }
-  }
-
-  if (!best || best.score < 0.38 || (best.matches.length < 2 && best.lyricTokens.length > 2)) return null
-
-  const firstWord = best.words[best.first.wordIndex]
-  const lastWord = best.words[best.last.wordIndex]
-  const matchedDurations = best.matches
-    .map(({ wordIndex }) => best.words[wordIndex].end - best.words[wordIndex].start)
-    .map((duration) => Math.min(0.75, Math.max(0.18, duration)))
-  const typicalWordDuration = median(matchedDurations) || 0.45
-  const missingPrefixTokens = best.first.tokenIndex
-  const missingSuffixTokens = Math.max(0, best.lyricTokens.length - best.last.tokenIndex - 1)
-
-  let start = firstWord.start
-  if (missingPrefixTokens > 0) {
-    start = estimatePrefixStartFromLookbehind(
-      best.words,
-      best.first.wordIndex,
-      best.lyricTokens,
-      best.first.tokenIndex,
-      typicalWordDuration,
-      cursor
-    )
-  }
-
-  let end = lastWord.end
-  if (missingSuffixTokens > 0) {
-    end += missingSuffixTokens * typicalWordDuration
-  }
-  if (end <= start) end = start + 0.4
-
-  return {
-    startIndex: best.first.wordIndex,
-    endIndex: best.last.wordIndex,
-    start,
-    end,
-    score: best.score,
-  }
-}
-
-function buildSrtFromProvidedLyricsAndAsrTiming(rawLyrics = '', asrCues = [], asrWords = []) {
-  const lyricLines = getPlainMusicLyricLines(rawLyrics)
-  const normalizedWords = normalizeAsrWordsForLyricTiming(asrWords)
-  if (lyricLines.length > 0 && normalizedWords.length > 0) {
-    let wordCursor = 0
-    const timedCues = lyricLines.map((line, index) => {
-      const matchedSpan = findBestWordSpanForLyric(line, normalizedWords, wordCursor)
-      if (matchedSpan) {
-        wordCursor = Math.min(normalizedWords.length, matchedSpan.endIndex + 1)
-        return {
-          id: `lyrics-timing-${index + 1}`,
-          start: matchedSpan.start,
-          end: matchedSpan.end,
-          text: line,
-          words: [],
-        }
-      }
-      const fallbackStart = wordCursor < normalizedWords.length ? normalizedWords[wordCursor].start : 0
-      return {
-        id: `lyrics-timing-${index + 1}`,
-        start: fallbackStart,
-        end: fallbackStart + 1.5,
-        text: line,
-        words: [],
-      }
-    })
-
-    return {
-      srt: formatCaptionCuesAsSrt(timedCues),
-      cues: timedCues,
-      firstStart: timedCues.length > 0 ? timedCues[0].start : null,
-      lyricLineCount: lyricLines.length,
-      cueCount: normalizedWords.length,
-      timingSource: 'asr-word-alignment',
-    }
-  }
-
-  const sortedCues = (Array.isArray(asrCues) ? asrCues : [])
-    .map((cue) => ({
-      ...cue,
-      start: Number(cue?.start) || 0,
-      end: Number(cue?.end) || 0,
-      text: String(cue?.text || '').trim(),
-    }))
-    .filter((cue) => cue.end > cue.start)
-    .sort((a, b) => a.start - b.start)
-  const cueCount = sortedCues.length
-  if (lyricLines.length === 0 || cueCount === 0) {
-    return { srt: '', lyricLineCount: lyricLines.length, cueCount }
-  }
-
-  const wordWeights = lyricLines.map((line) => Math.max(1, line.split(/\s+/).filter(Boolean).length))
-  const totalWeight = wordWeights.reduce((sum, weight) => sum + weight, 0) || lyricLines.length
-  let cumulativeWeight = 0
-  let cueCursor = 0
-  const timedCues = lyricLines.map((line, index) => {
-    const startPosition = (cumulativeWeight / totalWeight) * cueCount
-    cumulativeWeight += wordWeights[index]
-    const endPosition = (cumulativeWeight / totalWeight) * cueCount
-    const matchedSpan = findBestCueSpanForLyric(line, sortedCues, cueCursor, startPosition, endPosition - startPosition)
-    const start = matchedSpan
-      ? sortedCues[matchedSpan.startIndex].start
-      : interpolateCueBoundary(sortedCues, startPosition)
-    const endRaw = matchedSpan
-      ? sortedCues[matchedSpan.endIndex].end
-      : interpolateCueBoundary(sortedCues, endPosition)
-    const end = endRaw > start ? endRaw : start + 0.4
-    if (matchedSpan) cueCursor = Math.min(cueCount, matchedSpan.endIndex + 1)
-    return {
-      id: `lyrics-timing-${index + 1}`,
-      start,
-      end,
-      text: line,
-      words: [],
-    }
-  })
-
-  return {
-    srt: formatCaptionCuesAsSrt(timedCues),
-    cues: timedCues,
-    firstStart: timedCues.length > 0 ? timedCues[0].start : null,
-    lyricLineCount: lyricLines.length,
-    cueCount,
-    timingSource: 'asr-cue-alignment',
-  }
-}
-
-function buildMusicVideoPassIntro(pass, variantDescriptor) {
-  switch (pass) {
-    case 'alt_performance': {
-      const variant = String(variantDescriptor || '').trim()
-      const variantLine = variant
-        ? `Alt performance variant: ${variant}`
-        : 'Alt performance variant: (unspecified — pick a distinct setting/wardrobe/lighting from the master that will cut against it cleanly)'
-      return [
-        'You are a music video director. I need you to write an ALT PERFORMANCE PASS for the song below.',
-        'This is a SECOND lip-sync performance coverage pass for the vocal sections of the song, designed to intercut with the master performance pass (included at the bottom). Think of it as a separate second-unit shoot — different setting, different camera grammar — but same cast lip-syncing the same lyrics.',
-        variantLine,
-      ].join('\n')
-    }
-    case 'environmental_broll':
-      return [
-        'You are a music video director. I need you to write an ENVIRONMENTAL B-ROLL PASS for the song below.',
-        'This pass is coverage of PLACES and ATMOSPHERE with NO performers in frame. It will layer alongside the master performance pass (included at the bottom) so the editor can cut to the world whenever the song needs breathing room.',
-      ].join('\n')
-    case 'detail_broll':
-      return [
-        'You are a music video director. I need you to write a DETAIL / INSERT B-ROLL PASS for the song below.',
-        'This pass is TIGHT, MACRO, TEXTURAL inserts — gear, objects, hands, small story details. It will layer alongside the master performance pass (included at the bottom) so the editor can punch in rhythm and hide cuts.',
-      ].join('\n')
-    case 'master':
-    default:
-      return 'You are a music video director. I need you to write a shot-by-shot director script for the song below.'
-  }
-}
-
-function getMusicVideoCastRoleLabel(roleId = '') {
-  const role = MUSIC_VIDEO_CAST_ROLE_OPTIONS.find((option) => option.id === String(roleId || '').trim())
-  return role?.label || String(roleId || '').trim()
-}
-
-function buildMusicVideoPassRules(pass, variantDescriptor) {
-  switch (pass) {
-    case 'alt_performance': {
-      const variant = String(variantDescriptor || '').trim()
-      const variantLine = variant
-        ? `  - Every shot MUST be filmed in this variant setting: "${variant}". Do NOT reuse the master script's location, wardrobe, or lighting.`
-        : '  - Pick ONE distinct setting/wardrobe/lighting different from the master and use it for every shot in this pass.'
-      return [
-        'Alt Performance Pass rules (on top of the universal rules above):',
-        variantLine,
-        '  - Shot type MUST be performance or performance_wide. Do NOT generate any b_roll shots in this pass.',
-        '  - Keep Artist: and Lyric moment: fields on every shot — this is still a lip-sync pass.',
-        '  - Start at: should follow the vocal/lyric timings. Generate your own shot rhythm appropriate to the variant setting. It is OK for this pass to have gaps during instrumental or non-vocal sections.',
-        '  - Do NOT repeat the master script\'s Keyframe prompt or Motion prompt text. Invent fresh imagery that belongs to the variant setting.',
-      ].join('\n')
-    }
-    case 'environmental_broll':
-      return [
-        'Environmental B-roll Pass rules (on top of the universal rules above):',
-        '  - Every shot MUST use Shot type: b_roll.',
-        '  - Do NOT include Artist: or Lyric moment: fields on any shot — omit them entirely.',
-        '  - Do NOT show any performer\'s face or body in frame. The cast is absent from this pass.',
-        '  - Build a clear environmental story with start, middle, and end. Reuse the same locations, symbols, and public pressure as the main/story b-roll idea instead of inventing unrelated places.',
-        '  - Every environmental shot should reveal a story consequence: buildup, escalation, threat, aftermath, escape route, public reaction, or final quiet.',
-        '  - Do NOT reuse only the master performance shot timings. Create a continuous b-roll shot grid from 0:00 to the full song end, filling every instrumental, intro, outro, and non-vocal gap.',
-        '  - Each environmental shot must run until the next environmental shot starts. Calculate Length from the next Start at; the last shot runs until the full song end. This pass should drop into the timeline without moving clips.',
-        '  - Use the master script and SRT only as landmarks for where the emotional/story energy changes. B-roll Start at values may fall between lyric offsets and should not require Lyric moment.',
-        '  - Favor medium-to-wide framings. Shot lengths should skew 4–7s. Let shots breathe.',
-        '  - INVENT NEW IMAGERY. Do NOT copy the master script\'s Keyframe prompt or Motion prompt text.',
-      ].join('\n')
-    case 'detail_broll':
-      return [
-        'Detail B-roll Pass rules (on top of the universal rules above):',
-        '  - Every shot MUST use Shot type: b_roll.',
-        '  - Do NOT include Artist: or Lyric moment: fields on any shot — omit them entirely.',
-        '  - You MAY show hands, fingers, feet, backs of heads, silhouettes, or isolated body parts — but NEVER a recognizable face and NEVER a visible lip-sync.',
-        '  - Build a clear detail story with start, middle, and end using recurring symbols/props/materials from the same b-roll narrative. Details should feel like evidence from the larger story, not random inserts.',
-        '  - Every detail shot should reveal a story clue, emotional pressure point, transformation, damage, warning, decision, or aftermath.',
-        '  - You do NOT need to match the master script\'s shot boundaries or lyric offsets. It is ENCOURAGED to subdivide the full song timeline into multiple shorter detail shots.',
-        '  - Each detail shot must run until the next detail shot starts. Calculate Length from the next Start at; the last shot runs until the full song end. This pass should drop into the timeline without moving clips.',
-        '  - Shot lengths should skew SHORTER: 2–4s is ideal, occasionally up to 5s.',
-        '  - Still cover the full song with no gaps at all.',
-        '  - INVENT NEW IMAGERY. Do NOT copy the master script\'s Keyframe prompt or Motion prompt text.',
-      ].join('\n')
-    case 'master':
-    default:
-      return ''
-  }
-}
-
-function buildMusicVideoPassFormatSpec(pass, coveragePlan = null) {
-  const isBrollOnly = pass === 'environmental_broll' || pass === 'detail_broll'
-  const plan = normalizeMusicVideoCoveragePlan(coveragePlan)
-  const coverageHeader = plan ? [
-    'Coverage 1: Main scripted sequence',
-    'Coverage type: main_sequence',
-    'Coverage label: Main scripted sequence',
-    '',
-  ] : []
-  if (isBrollOnly) {
-    const label = pass === 'environmental_broll' ? 'Environmental establishing' : 'Detail insert'
-    const keyframeA = pass === 'environmental_broll'
-      ? 'Rain-slick alley at night, sodium streetlamp haloing the wet pavement, no people in frame, deep atmospheric haze.'
-      : 'Macro insert on fingers pressing a fret, amber stage glow catching the string, shallow depth, heavy grain.'
-    const motionA = pass === 'environmental_broll'
-      ? 'Slow drift along the alley, puddles rippling, neon reflection shimmering on the ground.'
-      : 'Fingers shift to the next fret, string vibrates, micro camera drift.'
-    const keyframeB = pass === 'environmental_broll'
-      ? 'Empty highway under overcast sky, pine forest on both shoulders, a single reflector post catching the light.'
-      : 'Macro on a cassette tape spinning inside a car deck, dash backlight glowing green across the label.'
-    const motionB = pass === 'environmental_broll'
-      ? 'Locked-off static, wind pushes a ripple through a puddle in the foreground.'
-      : 'Reels turn, dust drifts through the backlight, tape tension flickers.'
-    return [
-      'Required output format (verbatim — one block per shot):',
-      '',
-      ...coverageHeader,
-      'Scene 1: Opening',
-      '',
-      `Shot 1: ${label}`,
-      'Start at: 0:00',
-      'Shot type: b_roll',
-      `Keyframe prompt: ${keyframeA}`,
-      `Motion prompt: ${motionA}`,
-      'Camera: Slow drift, 35mm lens.',
-      'Length: 4.5',
-      '',
-      'Shot 2: Cutaway',
-      'Start at: 0:04.5',
-      'Shot type: b_roll',
-      `Keyframe prompt: ${keyframeB}`,
-      `Motion prompt: ${motionB}`,
-      'Camera: Locked-off, 85mm macro.',
-      'Length: 3.2',
-      '',
-      '(...continue until the song is covered.)',
-    ].join('\n')
-  }
-
-  return [
-    'Required output format (verbatim — one block per shot):',
-    '',
-    ...coverageHeader,
-    'Scene 1: Opening',
-    '',
-    'Shot 1: Wide establishing',
-    'Start at: 0:00',
-    'Lyric moment: "You paint your eyelids with correction fluid moons"',
-    'Shot type: performance_wide',
-    'Artist: rose',
-    'Keyframe prompt: Singer leans against a neon-lit phone booth, rain-slick street behind her, warm sodium-lamp glow.',
-    'Motion prompt: Slow push-in on the singer as she mouths the opening line, rain falling around her, headlights flaring in the distance.',
-    'Camera: Slow dolly forward, eye level, 35mm lens.',
-    'Length: 4.5',
-    '',
-    'Shot 2: Close-up',
-    'Start at: 0:04.5',
-    'Lyric moment: "Chewed up saints on the floor"',
-    'Shot type: performance',
-    'Artist: rose',
-    'Keyframe prompt: Tight close-up on the singer\'s eyes, mascara starting to run.',
-    'Motion prompt: Hold on her face as she sings, slight tilt down to catch a tear.',
-    'Camera: Handheld, 85mm, shallow depth of field.',
-    'Length: 3.2',
-    '',
-    '(...continue until the song is covered.)',
-  ].join('\n')
-}
-
-// ============================================
-// CinematographyTags Sub-component
-// ============================================
-function CinematographyTags({ onAddTag, selectedTags, onRemoveTag }) {
-  const [activeCategory, setActiveCategory] = useState('Shot')
-  const tabsRef = useRef(null)
-  const scrollTabs = (dir) => tabsRef.current?.scrollBy({ left: dir * 100, behavior: 'smooth' })
-
-  return (
-    <div className="space-y-2">
-      <div className="relative flex items-center">
-        <button onClick={() => scrollTabs(-1)} className="absolute left-0 z-10 p-0.5 bg-sf-dark-900/90 hover:bg-sf-dark-700 rounded text-sf-text-muted"><ChevronLeft className="w-3 h-3" /></button>
-        <div ref={tabsRef} className="flex gap-1 overflow-x-auto mx-5 pb-1" style={{ scrollbarWidth: 'none' }}>
-          {CATEGORY_ORDER.map(cat => (
-            <button key={cat} onClick={() => setActiveCategory(cat)}
-              className={`px-2 py-1 rounded text-[10px] font-medium whitespace-nowrap transition-colors ${activeCategory === cat ? 'bg-sf-accent text-white' : 'bg-sf-dark-700 text-sf-text-muted hover:bg-sf-dark-600'}`}
-            >{cat}</button>
-          ))}
-        </div>
-        <button onClick={() => scrollTabs(1)} className="absolute right-0 z-10 p-0.5 bg-sf-dark-900/90 hover:bg-sf-dark-700 rounded text-sf-text-muted"><ChevronRight className="w-3 h-3" /></button>
-      </div>
-      <div className="bg-sf-dark-800/50 rounded-lg p-2">
-        <div className="flex flex-wrap gap-1 max-h-20 overflow-y-auto">
-          {SHOT_CATEGORIES[activeCategory].map(tag => {
-            const sel = selectedTags.includes(tag)
-            return (
-              <button key={tag} onClick={() => sel ? onRemoveTag(tag) : onAddTag(tag)}
-                className={`px-2 py-0.5 rounded text-[10px] transition-colors ${sel ? 'bg-sf-accent text-white' : 'bg-sf-dark-700 hover:bg-sf-dark-600 text-sf-text-secondary'}`}
-              >{sel ? '+ ' : ''}{tag}</button>
-            )
-          })}
-        </div>
-      </div>
-      {selectedTags.length > 0 && (
-        <div className="flex items-center gap-1 flex-wrap">
-          {selectedTags.map(tag => (
-            <span key={tag} onClick={() => onRemoveTag(tag)} className="px-1.5 py-0.5 bg-sf-accent/20 text-sf-accent rounded text-[9px] cursor-pointer hover:bg-sf-accent/30">{tag} x</span>
-          ))}
-          <button onClick={() => selectedTags.forEach(onRemoveTag)} className="text-[9px] text-sf-text-muted hover:text-sf-error ml-1">Clear</button>
-        </div>
-      )}
-    </div>
-  )
-}
-
-// ============================================
-// Asset Input Browser (left column)
-// ============================================
-function AssetInputBrowser({
-  selectedAsset,
-  onSelectAsset,
-  filterType,
-  frameTime,
-  onFrameTimeChange,
-  assetSlots = [],
-  activeSlotId = 'asset',
-  onActiveSlotChange = null,
-  selectedAssetFields = {},
-  onSelectAssetField = null,
-}) {
-  const { assets, folders } = useAssetsStore()
-  const [search, setSearch] = useState('')
-  const [currentFolderId, setCurrentFolderId] = useState(null)
-  const videoRef = useRef(null)
-  const canvasRef = useRef(null)
-
-  const normalizedSearch = search.trim().toLowerCase()
-  const activeSlot = assetSlots.find((slot) => slot.id === activeSlotId) || assetSlots[0] || {
-    id: 'asset',
-    label: 'Input asset',
-    assetType: filterType,
-    isPrimary: true,
-  }
-  const selectedAssetForActiveSlot = activeSlot.isPrimary
-    ? selectedAsset
-    : (selectedAssetFields?.[activeSlot.id] || null)
-
-  const handleSelectAssetForActiveSlot = useCallback((asset) => {
-    if (activeSlot.isPrimary || activeSlot.id === 'asset') {
-      onSelectAsset(asset)
-      return
-    }
-    onSelectAssetField?.(activeSlot.id, asset)
-  }, [activeSlot.id, activeSlot.isPrimary, onSelectAsset, onSelectAssetField])
-
-  const isCompatibleAsset = useCallback((asset) => {
-    if (!asset || asset.type === 'mask') return false
-    if (activeSlot && !activeSlot.isPrimary && activeSlot.assetType) return asset.type === activeSlot.assetType
-    if (filterType === 'image') return asset.type === 'image' || asset.type === 'video'
-    if (filterType === 'video') return asset.type === 'video'
-    if (filterType === 'audio') return asset.type === 'audio'
-    return true
-  }, [activeSlot, filterType])
-
-  const compatibleAssets = useMemo(
-    () => assets.filter(isCompatibleAsset),
-    [assets, isCompatibleAsset]
-  )
-
-  const folderById = useMemo(() => {
-    const map = new Map()
-    ;(folders || []).forEach((folder) => {
-      if (folder?.id) map.set(folder.id, folder)
-    })
-    return map
-  }, [folders])
-
-  const foldersByParent = useMemo(() => {
-    const map = new Map()
-    ;(folders || []).forEach((folder) => {
-      const parentId = folder?.parentId || null
-      const next = map.get(parentId) || []
-      next.push(folder)
-      map.set(parentId, next)
-    })
-    for (const list of map.values()) {
-      list.sort((a, b) => String(a?.name || '').localeCompare(String(b?.name || '')))
-    }
-    return map
-  }, [folders])
-
-  const getFolderPath = useCallback((folderId = currentFolderId) => {
-    const path = []
-    let cursor = folderId
-    const visited = new Set()
-    while (cursor && !visited.has(cursor)) {
-      visited.add(cursor)
-      const folder = folderById.get(cursor)
-      if (!folder) break
-      path.unshift(folder)
-      cursor = folder.parentId || null
-    }
-    return path
-  }, [currentFolderId, folderById])
-
-  const getDescendantFolderIds = useCallback((folderId) => {
-    const ids = []
-    const walk = (parentId) => {
-      const children = foldersByParent.get(parentId) || []
-      for (const child of children) {
-        if (!child?.id) continue
-        ids.push(child.id)
-        walk(child.id)
-      }
-    }
-    walk(folderId || null)
-    return ids
-  }, [foldersByParent])
-
-  const getFolderAssetCount = useCallback((folderId) => {
-    const folderIds = new Set([folderId || null, ...getDescendantFolderIds(folderId)])
-    return compatibleAssets.filter((asset) => folderIds.has(asset.folderId || null)).length
-  }, [compatibleAssets, getDescendantFolderIds])
-
-  useEffect(() => {
-    if (currentFolderId && !folderById.has(currentFolderId)) {
-      setCurrentFolderId(null)
-    }
-  }, [currentFolderId, folderById])
-
-  const currentSubfolders = useMemo(
-    () => normalizedSearch ? [] : (foldersByParent.get(currentFolderId || null) || []),
-    [currentFolderId, foldersByParent, normalizedSearch]
-  )
-
-  const visibleAssets = useMemo(() => {
-    if (normalizedSearch) {
-      return compatibleAssets.filter((asset) => {
-        const nameMatches = String(asset.name || '').toLowerCase().includes(normalizedSearch)
-        const pathMatches = getFolderPath(asset.folderId || null)
-          .some((folder) => String(folder.name || '').toLowerCase().includes(normalizedSearch))
-        return nameMatches || pathMatches
-      })
-    }
-    return compatibleAssets.filter((asset) => (asset.folderId || null) === (currentFolderId || null))
-  }, [compatibleAssets, currentFolderId, getFolderPath, normalizedSearch])
-
-  const assetTypeLabel = filterType === 'image'
-    ? 'image/video'
-    : filterType || 'media'
-
-  // When video loads, seek to frameTime
-  useEffect(() => {
-    if (videoRef.current && selectedAssetForActiveSlot?.type === 'video') {
-      videoRef.current.currentTime = frameTime || 0
-    }
-  }, [frameTime, selectedAssetForActiveSlot])
-
-  const handleVideoSeeked = () => {
-    // Draw current frame to canvas for preview
-    if (videoRef.current && canvasRef.current) {
-      const v = videoRef.current
-      const c = canvasRef.current
-      c.width = v.videoWidth
-      c.height = v.videoHeight
-      c.getContext('2d').drawImage(v, 0, 0)
-    }
-  }
-
-  return (
-    <div className="h-full flex flex-col">
-      <div className="flex-shrink-0 p-2 border-b border-sf-dark-700">
-        <div className="text-[10px] text-sf-text-muted uppercase tracking-wider mb-2">Input Source</div>
-        <div className="relative">
-          <Search className="absolute left-2 top-1/2 -translate-y-1/2 w-3 h-3 text-sf-text-muted" />
-          <input
-            type="text" value={search} onChange={e => setSearch(e.target.value)}
-            placeholder="Search assets..."
-            className="w-full pl-7 pr-2 py-1 bg-sf-dark-800 border border-sf-dark-600 rounded text-xs text-sf-text-primary focus:outline-none focus:border-sf-accent"
-          />
-        </div>
-        <div className="mt-2 flex items-center gap-1 overflow-x-auto text-[10px]">
-          <button
-            type="button"
-            onClick={() => setCurrentFolderId(null)}
-            className={`flex items-center gap-1 rounded px-1.5 py-0.5 transition-colors ${
-              !currentFolderId && !normalizedSearch ? 'bg-sf-accent/15 text-sf-accent' : 'text-sf-text-muted hover:bg-sf-dark-700 hover:text-sf-text-primary'
-            }`}
-          >
-            <FolderOpen className="h-3 w-3" />
-            Assets
-          </button>
-          {getFolderPath().map((folder) => (
-            <div key={folder.id} className="flex items-center gap-1">
-              <ChevronRight className="h-3 w-3 flex-shrink-0 text-sf-text-muted" />
-              <button
-                type="button"
-                onClick={() => setCurrentFolderId(folder.id)}
-                className={`max-w-[120px] truncate rounded px-1.5 py-0.5 transition-colors ${
-                  folder.id === currentFolderId && !normalizedSearch ? 'bg-sf-accent/15 text-sf-accent' : 'text-sf-text-muted hover:bg-sf-dark-700 hover:text-sf-text-primary'
-                }`}
-              >
-                {folder.name}
-              </button>
-            </div>
-          ))}
-        </div>
-        {normalizedSearch && (
-          <div className="mt-1 text-[9px] text-sf-text-muted">
-            Searching all folders
-          </div>
-        )}
-        {assetSlots.length > 0 && (
-          <div className="mt-2 space-y-1">
-            <div className="text-[9px] uppercase tracking-wider text-sf-text-muted">
-              Assign selected asset to
-            </div>
-            <div className="grid grid-cols-1 gap-1">
-              {assetSlots.map((slot) => {
-                const slotAsset = slot.isPrimary ? selectedAsset : selectedAssetFields?.[slot.id]
-                const isActive = activeSlot.id === slot.id
-                return (
-                  <button
-                    key={slot.id}
-                    type="button"
-                    onClick={() => onActiveSlotChange?.(slot.id)}
-                    className={`rounded border px-2 py-1 text-left transition-colors ${
-                      isActive
-                        ? 'border-sf-accent bg-sf-accent/15 text-sf-accent'
-                        : 'border-sf-dark-700 bg-sf-dark-800/70 text-sf-text-muted hover:border-sf-dark-500 hover:text-sf-text-primary'
-                    }`}
-                  >
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="truncate text-[10px] font-medium">{slot.label}</span>
-                      <span className="shrink-0 text-[8px] uppercase opacity-70">{slot.assetType || 'media'}</span>
-                    </div>
-                    <div className={`mt-0.5 truncate text-[9px] ${slotAsset ? 'text-sf-text-secondary' : 'text-sf-text-muted'}`}>
-                      {slotAsset?.name || 'Nothing selected'}
-                    </div>
-                  </button>
-                )
-              })}
-            </div>
-          </div>
-        )}
-      </div>
-
-      {/* Selected asset preview + frame grabber */}
-      {selectedAssetForActiveSlot && (
-        <div className="flex-shrink-0 border-b border-sf-dark-700 p-2">
-          <div className="text-[10px] text-sf-text-muted mb-1">
-            {activeSlot.label}: <span className="text-sf-text-primary">{selectedAssetForActiveSlot.name}</span>
-          </div>
-          {activeSlot.isPrimary && selectedAssetForActiveSlot.type === 'video' && filterType === 'image' ? (
-            (() => {
-              const durationSec = selectedAssetForActiveSlot.duration ?? selectedAssetForActiveSlot.settings?.duration ?? 5
-              const fps = selectedAssetForActiveSlot.fps ?? selectedAssetForActiveSlot.settings?.fps ?? 24
-              const totalFrames = Math.max(0, Math.floor(durationSec * fps))
-              const currentFrame = Math.min(totalFrames, Math.round((frameTime || 0) * fps))
-              return (
-                <div className="space-y-2">
-                  <div className="relative aspect-video bg-sf-dark-800 rounded overflow-hidden">
-                    <video
-                      ref={videoRef}
-                      src={selectedAssetForActiveSlot.url}
-                      className="w-full h-full object-contain"
-                      muted
-                      onSeeked={handleVideoSeeked}
-                      onLoadedMetadata={() => { if (videoRef.current) videoRef.current.currentTime = frameTime || 0 }}
-                    />
-                    <canvas ref={canvasRef} className="hidden" />
-                    <div className="absolute bottom-1 right-1 px-1.5 py-0.5 bg-black/70 rounded text-[9px] text-white">
-                      Frame {currentFrame}
-                    </div>
-                  </div>
-                  <div className="flex items-center gap-2">
-                    <span className="text-[9px] text-sf-text-muted w-6">0</span>
-                    <input
-                      type="range" min="0" max={durationSec} step={1 / Math.max(1, fps)}
-                      value={frameTime || 0} onChange={e => onFrameTimeChange(parseFloat(e.target.value))}
-                      className="flex-1 h-1 accent-sf-accent"
-                    />
-                    <span className="text-[9px] text-sf-text-muted w-8 text-right">{totalFrames}</span>
-                  </div>
-                  <div className="text-[9px] text-sf-text-muted">Drag slider to pick a frame from this video</div>
-                </div>
-              )
-            })()
-          ) : (
-            <div className="aspect-video bg-sf-dark-800 rounded overflow-hidden">
-              {selectedAssetForActiveSlot.type === 'video' ? (
-                <video src={selectedAssetForActiveSlot.url} className="w-full h-full object-contain" muted />
-              ) : selectedAssetForActiveSlot.type === 'image' ? (
-                <img src={selectedAssetForActiveSlot.url} className="w-full h-full object-contain" alt={selectedAssetForActiveSlot.name} />
-              ) : (
-                <div className="w-full h-full flex items-center justify-center"><Music className="w-8 h-8 text-sf-text-muted" /></div>
-              )}
-            </div>
-          )}
-          <button onClick={() => handleSelectAssetForActiveSlot(null)} className="mt-1 text-[9px] text-sf-text-muted hover:text-sf-error">Clear selection</button>
-        </div>
-      )}
-
-      {/* Folder-aware asset grid */}
-      <div className="flex-1 overflow-auto p-2">
-        {currentFolderId && !normalizedSearch && (
-          <button
-            type="button"
-            onClick={() => setCurrentFolderId(folderById.get(currentFolderId)?.parentId || null)}
-            className="mb-2 flex w-full items-center gap-2 rounded border border-sf-dark-700 bg-sf-dark-800/70 px-2 py-1.5 text-left text-[10px] text-sf-text-secondary transition-colors hover:border-sf-dark-500 hover:text-sf-text-primary"
-          >
-            <ChevronLeft className="h-3.5 w-3.5" />
-            Up one folder
-          </button>
-        )}
-
-        {currentSubfolders.length > 0 && (
-          <div className="mb-3 space-y-1">
-            {currentSubfolders.map((folder) => {
-              const count = getFolderAssetCount(folder.id)
-              return (
-                <button
-                  key={folder.id}
-                  type="button"
-                  onClick={() => setCurrentFolderId(folder.id)}
-                  className="flex w-full items-center gap-2 rounded border border-sf-dark-700 bg-sf-dark-800/70 px-2 py-1.5 text-left transition-colors hover:border-sf-dark-500 hover:bg-sf-dark-800"
-                >
-                  <FolderOpen className="h-4 w-4 flex-shrink-0 text-sf-accent" />
-                  <div className="min-w-0 flex-1">
-                    <div className="truncate text-[11px] font-medium text-sf-text-primary">{folder.name}</div>
-                    <div className="text-[9px] text-sf-text-muted">
-                      {count} matching {count === 1 ? 'asset' : 'assets'}
-                    </div>
-                  </div>
-                  <ChevronRight className="h-3.5 w-3.5 flex-shrink-0 text-sf-text-muted" />
-                </button>
-              )
-            })}
-          </div>
-        )}
-
-        {visibleAssets.length === 0 && currentSubfolders.length === 0 ? (
-          <div className="text-center py-8 text-sf-text-muted">
-            <FolderOpen className="w-8 h-8 mx-auto mb-2 opacity-50" />
-            <p className="text-xs">
-              {normalizedSearch ? 'No matching assets' : `No ${assetTypeLabel} assets here`}
-            </p>
-            <p className="text-[10px]">
-              {normalizedSearch ? 'Try a different search or folder name' : 'Open another folder or import media in the Assets tab'}
-            </p>
-          </div>
-        ) : (
-          <div className="grid grid-cols-2 gap-1.5">
-            {visibleAssets.map(asset => {
-              const isSelected = selectedAssetForActiveSlot?.id === asset.id
-              const folderPath = getFolderPath(asset.folderId || null)
-              return (
-                <button key={asset.id} onClick={() => handleSelectAssetForActiveSlot(asset)}
-                  className={`bg-sf-dark-800 border rounded overflow-hidden text-left transition-all ${isSelected ? 'border-sf-accent ring-1 ring-sf-accent' : 'border-sf-dark-600 hover:border-sf-dark-500'}`}
-                >
-                  <div className="aspect-video bg-sf-dark-700 flex items-center justify-center relative overflow-hidden">
-                    {asset.type === 'video' && asset.url ? (
-                      <video src={asset.url} className="w-full h-full object-cover" muted preload="metadata" />
-                    ) : asset.type === 'image' && asset.url ? (
-                      <img src={asset.url} className="w-full h-full object-cover" alt="" />
-                    ) : (
-                      <Music className="w-4 h-4 text-sf-text-muted" />
-                    )}
-                    <div className={`absolute top-0.5 left-0.5 px-1 py-0.5 rounded text-[7px] text-white ${asset.type === 'video' ? 'bg-blue-600/80' : asset.type === 'image' ? 'bg-green-600/80' : 'bg-purple-600/80'}`}>
-                      {asset.type === 'video' ? 'VID' : asset.type === 'image' ? 'IMG' : 'AUD'}
-                    </div>
-                  </div>
-                  <div className="px-1 py-0.5">
-                    <p className="text-[9px] text-sf-text-primary truncate">{asset.name}</p>
-                    {normalizedSearch && folderPath.length > 0 && (
-                      <p className="text-[8px] text-sf-text-muted truncate">
-                        {folderPath.map((folder) => folder.name).join(' / ')}
-                      </p>
-                    )}
-                  </div>
-                </button>
-              )
-            })}
-          </div>
-        )}
-      </div>
-    </div>
-  )
-}
-
-// ============================================
-// Helper: Extract frame from video as File
-// ============================================
-async function extractFrameAsFile(videoUrl, time, filename = 'frame.png') {
-  return new Promise((resolve, reject) => {
-    const video = document.createElement('video')
-    video.crossOrigin = 'anonymous'
-    video.muted = true
-    video.preload = 'auto'
-    video.src = videoUrl
-
-    video.onloadedmetadata = () => {
-      video.currentTime = Math.min(time, video.duration - 0.01)
-    }
-
-    video.onseeked = () => {
-      const canvas = document.createElement('canvas')
-      canvas.width = video.videoWidth
-      canvas.height = video.videoHeight
-      canvas.getContext('2d').drawImage(video, 0, 0)
-      canvas.toBlob((blob) => {
-        if (blob) {
-          resolve(new File([blob], filename, { type: 'image/png' }))
-        } else {
-          reject(new Error('Failed to extract frame'))
-        }
-      }, 'image/png')
-    }
-
-    video.onerror = () => reject(new Error('Failed to load video for frame extraction'))
-  })
-}
-
-const GENERATE_WORKSPACE_LEGACY_STORAGE_KEY = 'generate-workspace-state'
-const GENERATE_WORKSPACE_PROJECT_STORAGE_PREFIX = 'generate-workspace-state:project:'
-
-function migrateGenerateWorkspaceState(value) {
-  if (!value || typeof value !== 'object' || Array.isArray(value)) return null
-  const migrated = { ...value }
-  if (migrated.workflowId === 'nano-banana-pro') {
-    migrated.workflowId = 'nano-banana-2'
-  }
-  if (migrated.workflowId === 'ltx2-t2v' || migrated.workflowId === 'ltx2-i2v') {
-    migrated.workflowId = 'wan22-i2v'
-  }
-  if (migrated.yoloVideoWorkflowTarget === 'ltx2-i2v' || migrated.yoloVideoWorkflowTarget === 'both') {
-    migrated.yoloVideoWorkflowTarget = 'wan22-i2v'
-  }
-  return migrated
-}
-
-function getGenerateWorkspaceProjectScope(projectHandle, project) {
-  if (typeof projectHandle === 'string' && projectHandle.trim()) {
-    return `path:${projectHandle.trim()}`
-  }
-  if (project?.created) return `created:${project.created}`
-  if (project?.name) return `name:${project.name}`
-  return ''
-}
-
-function getGenerateWorkspaceProjectStorageKey(projectScope) {
-  return projectScope ? `${GENERATE_WORKSPACE_PROJECT_STORAGE_PREFIX}${projectScope}` : ''
-}
-
-function getProjectAssetIdSet(project) {
-  return new Set((Array.isArray(project?.assets) ? project.assets : [])
-    .map((asset) => String(asset?.id || '').trim())
-    .filter(Boolean))
-}
-
-function collectGenerateWorkspaceAssetIds(state) {
-  const ids = [
-    state?.selectedAssetId,
-    state?.selectedAudioAssetId,
-    state?.referenceAssetId1,
-    state?.referenceAssetId2,
-    state?.yoloAdProductAssetId,
-    state?.yoloAdModelAssetId,
-    state?.yoloAdVoiceoverAssetId,
-    state?.yoloMusicAudioAssetId,
-    state?.yoloMusicArtistAssetId,
-  ]
-  Object.values(state?.selectedAssetFieldIds || {}).forEach((assetId) => ids.push(assetId))
-  ;(Array.isArray(state?.yoloMusicCast) ? state.yoloMusicCast : []).forEach((entry) => ids.push(entry?.assetId))
-  return ids.map((id) => String(id || '').trim()).filter(Boolean)
-}
-
-function legacyGenerateStateMatchesProject(state, project) {
-  const assetIds = collectGenerateWorkspaceAssetIds(state)
-  if (assetIds.length === 0) return false
-  const projectAssetIds = getProjectAssetIdSet(project)
-  if (projectAssetIds.size === 0) return false
-  return assetIds.every((assetId) => projectAssetIds.has(assetId))
-}
-
-function readGenerateWorkspaceStorage(storageKey) {
-  if (!storageKey || typeof localStorage === 'undefined') return null
-  try {
-    const raw = localStorage.getItem(storageKey)
-    return raw ? migrateGenerateWorkspaceState(JSON.parse(raw)) : null
-  } catch (error) {
-    console.error('Failed to load persisted Generate workspace state:', error)
-    return null
-  }
-}
-
-function loadPersistedGenerateWorkspaceState(project, projectHandle) {
-  if (project && Object.prototype.hasOwnProperty.call(project, 'generateWorkspace')) {
-    return migrateGenerateWorkspaceState(project.generateWorkspace)
-  }
-
-  const projectStorageKey = getGenerateWorkspaceProjectStorageKey(
-    getGenerateWorkspaceProjectScope(projectHandle, project)
-  )
-  const projectState = readGenerateWorkspaceStorage(projectStorageKey)
-  if (projectState) return projectState
-
-  const legacyState = readGenerateWorkspaceStorage(GENERATE_WORKSPACE_LEGACY_STORAGE_KEY)
-  return legacyGenerateStateMatchesProject(legacyState, project) ? legacyState : null
-}
-
+import { AD_TIMELINE_ASSEMBLY_MODE, buildGeneratedEditTimelineName, buildMusicVideoLLMPrompt, buildMusicVideoNegativePrompt, buildMusicVideoPlanFromScript, buildSrtFromProvidedLyricsAndAsrTiming, deriveAltScriptLabel, ensureGeneratedEditTimeline, getAdVideoVariantWorkflowKey, getMusicVideoPassBadge, getMusicVideoPassDisplayName, getMusicVideoTimelineCoverageLabel, getMusicVideoTimelineTrackName, getMusicVideoVariantWorkflowKey, getPlainMusicLyricLines, hasMusicVideoCoverageSectionHeaders, makeAltScriptId, MUSIC_VIDEO_TIMELINE_ASSEMBLY_MODE, normalizeMusicVideoCoverageTrackKey } from '../services/musicVideoPlanning'
+import { appendAssetToProjectFile, extractFrameAsFile, areProjectHandlesSame, blobToDataUrl, buildAdReferenceStyleNotes, buildAdVideoNegativePrompt, buildAdVideoPromptWithNoTextGuard, buildDependencyResultMap, buildDirectorAssetDisplayName, buildDirectorGeneratedFolderName, buildGenerationErrorClipboardText, buildGenerationErrorTroubleshootingHints, clampNumberValue, COMFYSTUDIO_BRIDGE_SOURCE, copyTextToClipboard, createYoloPlanSignature, DIRECTOR_SCRIPT_TEMPLATE, DIRECTOR_SUBTABS, DIRECTOR_VIDEO_FPS_OPTIONS, EMPTY_CUSTOM_KEYFRAME_WORKFLOW, ensureAssetFolderPath, extractUgcDialogueFromVariant, formatCreditsRange, formatReferenceConsistencyLabel, formatUsdRangeFromCredits, GENERATION_QUEUE_STORAGE_KEY, getDependencyAggregateStatus, getGenerateWorkspaceProjectScope, getGenerateWorkspaceProjectStorageKey, IMAGE_RESOLUTION_PRESET_GROUPS, isSilentUgcDialogue, isSingleVideoWorkflowId, loadPersistedGenerateWorkspaceState, loadPersistedGenerationQueue, normalizeComfyStudioBridgeStatus, normalizeCustomKeyframeWorkflow, normalizePersistedYoloPlan, normalizeShotForScene, PERSISTED_GENERATION_QUEUE_LIMIT, readVoicePreviewCache, RECOVERABLE_JOB_STATUSES, removeUgcDialogueFragments, removeUgcSceneBriefFragments, resolveCameraPresetAngles, resolveComfyTemplateFromCatalog, sanitizeDirectorStyleNotesInput, sanitizeGenerationJobForStorage, slugifyNameToken, snapshotGenerationAsset, STORYBOARD_REFERENCE_WORKFLOW_IDS, stripFileExtension, summarizeBlockingDependency, summarizeSceneText, VOICE_PREVIEW_STORAGE_KEY, WORKFLOW_RUNTIME_GROUPS, YOLO_AD_STAGE_TIER_OPTIONS } from './generate/generateWorkspaceHelpers'
+import AssetInputBrowser from './generate/AssetInputBrowser'
+import { createGenerationJobRunner } from '../services/generationJobRunner'
+import DirectorManualWorkspace from './generate/DirectorManualWorkspace'
+import GenerationSidePanel from './generate/GenerationSidePanel'
 // ============================================
 // Main GenerateWorkspace Component
 // ============================================
@@ -3368,6 +184,11 @@ function GenerateWorkspace({ onOpenWorkflowSetup = null }) {
   const generateWorkspaceProjectScope = useMemo(() => (
     getGenerateWorkspaceProjectScope(currentProjectHandle, currentProject)
   ), [currentProject?.created, currentProject?.name, currentProjectHandle])
+  // Keep the short-film store hydrated for this project even before the wizard
+  // opens, so agent surfaces and the easy mode read the same per-project draft.
+  useEffect(() => {
+    useShortFilmStore.getState().setScope(generateWorkspaceProjectScope)
+  }, [generateWorkspaceProjectScope])
   const generateWorkspaceProjectStorageKey = useMemo(() => (
     getGenerateWorkspaceProjectStorageKey(generateWorkspaceProjectScope)
   ), [generateWorkspaceProjectScope])
@@ -3650,6 +471,16 @@ function GenerateWorkspace({ onOpenWorkflowSetup = null }) {
   const [yoloMusicCustomVideoWorkflow, setYoloMusicCustomVideoWorkflow] = useState(() => (
     normalizeCustomKeyframeWorkflow(persistedState?.yoloMusicCustomVideoWorkflow)
   ))
+  const [shortFilmCustomKeyframeWorkflow, setShortFilmCustomKeyframeWorkflow] = useState(() => (
+    normalizeCustomKeyframeWorkflow(persistedState?.shortFilmCustomKeyframeWorkflow)
+  ))
+  const [shortFilmCustomVideoWorkflow, setShortFilmCustomVideoWorkflow] = useState(() => (
+    normalizeCustomKeyframeWorkflow(persistedState?.shortFilmCustomVideoWorkflow)
+  ))
+  // Which engines the short-film wizard has selected (drives the custom-slot
+  // bridge auto-check below; the short film store is the source of truth).
+  const shortFilmKeyframeWorkflowSelection = useShortFilmStore((state) => state.draft.keyframeWorkflow)
+  const shortFilmVideoWorkflowSelection = useShortFilmStore((state) => state.draft.videoWorkflow)
   const [yoloAdCustomKeyframeWorkflow, setYoloAdCustomKeyframeWorkflow] = useState(() => (
     normalizeCustomKeyframeWorkflow(persistedState?.yoloAdCustomKeyframeWorkflow)
   ))
@@ -3962,6 +793,8 @@ function GenerateWorkspace({ onOpenWorkflowSetup = null }) {
         yoloMusicKeyframeWorkflowId,
         yoloMusicCustomKeyframeWorkflow,
         yoloMusicCustomVideoWorkflow,
+        shortFilmCustomKeyframeWorkflow,
+        shortFilmCustomVideoWorkflow,
         yoloAdCustomKeyframeWorkflow,
         customGenerateImageWorkflow,
         customGenerateVideoWorkflow,
@@ -4054,6 +887,8 @@ function GenerateWorkspace({ onOpenWorkflowSetup = null }) {
     yoloMusicKeyframeWorkflowId,
     yoloMusicCustomKeyframeWorkflow,
     yoloMusicCustomVideoWorkflow,
+    shortFilmCustomKeyframeWorkflow,
+    shortFilmCustomVideoWorkflow,
     yoloAdCustomKeyframeWorkflow,
     customGenerateImageWorkflow,
     customGenerateVideoWorkflow,
@@ -5825,6 +2660,182 @@ function GenerateWorkspace({ onOpenWorkflowSetup = null }) {
     }
   }, [addComfyLog, setYoloMusicKeyframeWorkflowId, setYoloMusicVideoWorkflowId])
 
+  // --- Short film custom workflow slots (mirror of the music-video slots;
+  // selection lives in the short film store, the loaded graph lives here). ---
+  const setShortFilmCustomSlot = useCallback((kind, record) => {
+    if (kind === 'video') {
+      setShortFilmCustomVideoWorkflow(record)
+      useShortFilmStore.getState().updateDraft({ videoWorkflow: CUSTOM_SHORT_FILM_VIDEO_WORKFLOW_ID })
+    } else {
+      setShortFilmCustomKeyframeWorkflow(record)
+      useShortFilmStore.getState().updateDraft({ keyframeWorkflow: CUSTOM_SHORT_FILM_KEYFRAME_WORKFLOW_ID })
+    }
+  }, [])
+
+  const importShortFilmCustomWorkflow = useCallback(async (kind) => {
+    const isVideo = kind === 'video'
+    setCustomWorkflowBridgeTarget(isVideo ? 'short-film-video' : 'short-film-keyframe')
+    const readBrowserFile = () => new Promise((resolve) => {
+      const input = document.createElement('input')
+      input.type = 'file'
+      input.accept = 'application/json,.json'
+      input.onchange = async () => {
+        const file = input.files?.[0] || null
+        if (!file) {
+          resolve(null)
+          return
+        }
+        const text = await file.text()
+        resolve({ name: file.name, text })
+      }
+      input.click()
+    })
+
+    try {
+      let selected = null
+      if (isElectron() && window.electronAPI?.selectFile && window.electronAPI?.readFile) {
+        const filePath = await window.electronAPI.selectFile({
+          title: `Select custom ComfyUI ${isVideo ? 'video' : 'keyframe'} workflow JSON`,
+          filters: [
+            { name: 'ComfyUI Workflow JSON', extensions: ['json'] },
+            { name: 'All Files', extensions: ['*'] },
+          ],
+        })
+        if (!filePath) return
+        const readResult = await window.electronAPI.readFile(filePath, { encoding: 'utf8' })
+        if (!readResult?.success) throw new Error(readResult?.error || 'Could not read workflow JSON')
+        selected = {
+          name: String(filePath).split(/[\\/]/).pop() || 'Custom workflow',
+          text: readResult.data,
+        }
+      } else {
+        selected = await readBrowserFile()
+        if (!selected) return
+      }
+
+      const workflow = JSON.parse(selected.text)
+      const validation = isVideo
+        ? validateCustomVideoWorkflow(workflow)
+        : validateCustomKeyframeWorkflow(workflow)
+      setShortFilmCustomSlot(kind, {
+        name: selected.name || 'Custom workflow',
+        jsonText: JSON.stringify(workflow, null, 2),
+        updatedAt: Date.now(),
+      })
+      setFormError(validation.ok ? null : validation.message)
+      addComfyLog(validation.ok ? 'ok' : 'warning', validation.ok
+        ? `Loaded custom short-film ${isVideo ? 'video' : 'keyframe'} workflow: ${selected.name || 'Custom workflow'}`
+        : `Custom short-film ${isVideo ? 'video' : 'keyframe'} workflow loaded but is not ready: ${validation.message}`)
+    } catch (error) {
+      const message = error?.message || 'Could not import custom workflow'
+      setFormError(message)
+      addComfyLog('error', message)
+    }
+  }, [addComfyLog, setShortFilmCustomSlot])
+  const handleImportShortFilmCustomKeyframeWorkflow = useCallback(() => importShortFilmCustomWorkflow('keyframe'), [importShortFilmCustomWorkflow])
+  const handleImportShortFilmCustomVideoWorkflow = useCallback(() => importShortFilmCustomWorkflow('video'), [importShortFilmCustomWorkflow])
+
+  const openShortFilmCustomWorkflowInComfyUi = useCallback(async (kind) => {
+    const isVideo = kind === 'video'
+    try {
+      setCustomWorkflowBridgeTarget(isVideo ? 'short-film-video' : 'short-film-keyframe')
+      const slot = isVideo ? shortFilmCustomVideoWorkflow : shortFilmCustomKeyframeWorkflow
+      const hasLoadedWorkflow = Boolean(String(slot?.jsonText || '').trim())
+      let workflow = null
+      let label = ''
+      let starterLoaded = false
+
+      if (hasLoadedWorkflow) {
+        workflow = JSON.parse(slot.jsonText || '')
+        label = slot.name || `Custom ${isVideo ? 'video' : 'keyframe'} workflow`
+      } else {
+        const starter = isVideo
+          ? await createYoloMusicCustomVideoStarter()
+          : await createYoloMusicCustomKeyframeStarter()
+        workflow = starter.workflow
+        label = starter.name
+        starterLoaded = true
+        setShortFilmCustomSlot(kind, {
+          name: starter.name,
+          jsonText: starter.jsonText,
+          updatedAt: Date.now(),
+        })
+      }
+
+      const validation = isVideo
+        ? validateCustomVideoWorkflow(workflow)
+        : validateCustomKeyframeWorkflow(workflow)
+      if (!validation.ok) {
+        setFormError(validation.message)
+        addComfyLog('warning', `Custom short-film ${isVideo ? 'video' : 'keyframe'} workflow is not ready: ${validation.message}`)
+        return
+      }
+
+      const result = await openApiWorkflowInComfyUi(workflow, { label })
+      if (result.success) {
+        setFormError(null)
+        addComfyLog('info', result.hint || `${starterLoaded ? 'Loaded the starter and opened' : 'Opened'} ${label} in the embedded ComfyUI tab.`)
+        return
+      }
+
+      setFormError(result.error || 'Could not open custom workflow in ComfyUI.')
+      addComfyLog('error', result.error || 'Could not open custom workflow in ComfyUI.')
+    } catch (error) {
+      const message = error?.message || 'Could not open custom workflow in ComfyUI.'
+      setFormError(message)
+      addComfyLog('error', message)
+    }
+  }, [
+    addComfyLog,
+    createYoloMusicCustomKeyframeStarter,
+    createYoloMusicCustomVideoStarter,
+    setShortFilmCustomSlot,
+    shortFilmCustomKeyframeWorkflow,
+    shortFilmCustomVideoWorkflow,
+  ])
+  const handleOpenShortFilmCustomKeyframeWorkflowInComfyUi = useCallback(() => openShortFilmCustomWorkflowInComfyUi('keyframe'), [openShortFilmCustomWorkflowInComfyUi])
+  const handleOpenShortFilmCustomVideoWorkflowInComfyUi = useCallback(() => openShortFilmCustomWorkflowInComfyUi('video'), [openShortFilmCustomWorkflowInComfyUi])
+
+  const handleClearShortFilmCustomKeyframeWorkflow = useCallback(() => {
+    setShortFilmCustomKeyframeWorkflow({ ...EMPTY_CUSTOM_KEYFRAME_WORKFLOW })
+    setFormError(null)
+    addComfyLog('status', 'Cleared custom short-film keyframe workflow.')
+  }, [addComfyLog])
+  const handleClearShortFilmCustomVideoWorkflow = useCallback(() => {
+    setShortFilmCustomVideoWorkflow({ ...EMPTY_CUSTOM_KEYFRAME_WORKFLOW })
+    setFormError(null)
+    addComfyLog('status', 'Cleared custom short-film video workflow.')
+  }, [addComfyLog])
+
+  const handleUseShortFilmLibraryWorkflow = useCallback(async (libraryId, kind = 'keyframe') => {
+    const isVideo = kind === 'video'
+    setCustomWorkflowBridgeTarget(isVideo ? 'short-film-video' : 'short-film-keyframe')
+    try {
+      const converted = await convertCustomLibraryWorkflowToApi(libraryId)
+      if (!converted?.success) throw new Error(converted?.error || 'Could not convert the saved workflow.')
+
+      const validation = isVideo
+        ? validateCustomVideoWorkflow(converted.apiWorkflow)
+        : validateCustomKeyframeWorkflow(converted.apiWorkflow)
+      const record = {
+        name: converted.title || 'Saved workflow',
+        jsonText: JSON.stringify(converted.apiWorkflow, null, 2),
+        updatedAt: Date.now(),
+      }
+      setShortFilmCustomSlot(kind, record)
+      setFormError(validation.ok ? null : validation.message)
+      addComfyLog(validation.ok ? 'ok' : 'warning', validation.ok
+        ? `Loaded saved workflow into the short-film custom ${isVideo ? 'video' : 'keyframe'} slot: ${record.name}`
+        : `Saved workflow "${record.name}" loaded but is not ready: ${validation.message}`)
+      return { success: true }
+    } catch (error) {
+      const message = error?.message || 'Could not load the saved workflow.'
+      setFormError(message)
+      addComfyLog('error', message)
+      return { success: false, error: message }
+    }
+  }, [addComfyLog, setShortFilmCustomSlot])
+
   const handleCheckYoloMusicCustomKeyframeBridge = useCallback(async ({ silent = false } = {}) => {
     const bridge = typeof window !== 'undefined' ? window.electronAPI?.comfyBridge : null
     if (!bridge?.getStatus) {
@@ -5864,14 +2875,18 @@ function GenerateWorkspace({ onOpenWorkflowSetup = null }) {
   useEffect(() => {
     const keyframeCustom = String(yoloMusicKeyframeWorkflowId || '').trim() === CUSTOM_MUSIC_KEYFRAME_WORKFLOW_ID
     const videoCustom = String(yoloMusicVideoWorkflowId || '').trim() === CUSTOM_MUSIC_VIDEO_WORKFLOW_ID
+    const shortFilmCustom = (
+      String(shortFilmKeyframeWorkflowSelection || '').trim() === CUSTOM_SHORT_FILM_KEYFRAME_WORKFLOW_ID
+      || String(shortFilmVideoWorkflowSelection || '').trim() === CUSTOM_SHORT_FILM_VIDEO_WORKFLOW_ID
+    )
     const adCustom = Boolean(String(yoloAdCustomKeyframeWorkflow?.jsonText || '').trim())
     const generateCustom = (
       String(workflowId || '').trim() === CUSTOM_GENERATE_IMAGE_WORKFLOW_ID
       || String(workflowId || '').trim() === CUSTOM_GENERATE_VIDEO_WORKFLOW_ID
     )
-    if (!keyframeCustom && !videoCustom && !adCustom && !generateCustom) return
+    if (!keyframeCustom && !videoCustom && !shortFilmCustom && !adCustom && !generateCustom) return
     void handleCheckYoloMusicCustomKeyframeBridge({ silent: true })
-  }, [handleCheckYoloMusicCustomKeyframeBridge, workflowId, yoloAdCustomKeyframeWorkflow, yoloMusicKeyframeWorkflowId, yoloMusicVideoWorkflowId])
+  }, [handleCheckYoloMusicCustomKeyframeBridge, shortFilmKeyframeWorkflowSelection, shortFilmVideoWorkflowSelection, workflowId, yoloAdCustomKeyframeWorkflow, yoloMusicKeyframeWorkflowId, yoloMusicVideoWorkflowId])
 
   useEffect(() => {
     const handleBridgeMessage = (event) => {
@@ -5885,14 +2900,28 @@ function GenerateWorkspace({ onOpenWorkflowSetup = null }) {
 
       try {
         const name = String(data.name || '').trim() || 'ComfyUI current graph'
-        const target = ['music-video', 'ad-keyframe', 'generate-image', 'generate-video'].includes(customWorkflowBridgeTarget)
+        const target = ['music-video', 'ad-keyframe', 'generate-image', 'generate-video', 'short-film-keyframe', 'short-film-video'].includes(customWorkflowBridgeTarget)
           ? customWorkflowBridgeTarget
           : 'music-keyframe'
-        const isVideoTarget = target === 'music-video' || target === 'generate-video'
+        const isVideoTarget = target === 'music-video' || target === 'generate-video' || target === 'short-film-video'
         const validation = isVideoTarget
-          ? validateCustomVideoWorkflow(workflow, { requireInputImage: target === 'music-video' })
-          : validateCustomKeyframeWorkflow(workflow, { requireInputImage: target === 'music-keyframe' })
-        if (target === 'music-video') {
+          ? validateCustomVideoWorkflow(workflow, { requireInputImage: target === 'music-video' || target === 'short-film-video' })
+          : validateCustomKeyframeWorkflow(workflow, { requireInputImage: target === 'music-keyframe' || target === 'short-film-keyframe' })
+        if (target === 'short-film-video') {
+          setShortFilmCustomVideoWorkflow({
+            name,
+            jsonText: JSON.stringify(workflow, null, 2),
+            updatedAt: Date.now(),
+          })
+          useShortFilmStore.getState().updateDraft({ videoWorkflow: CUSTOM_SHORT_FILM_VIDEO_WORKFLOW_ID })
+        } else if (target === 'short-film-keyframe') {
+          setShortFilmCustomKeyframeWorkflow({
+            name,
+            jsonText: JSON.stringify(workflow, null, 2),
+            updatedAt: Date.now(),
+          })
+          useShortFilmStore.getState().updateDraft({ keyframeWorkflow: CUSTOM_SHORT_FILM_KEYFRAME_WORKFLOW_ID })
+        } else if (target === 'music-video') {
           setYoloMusicCustomVideoWorkflow({
             name,
             jsonText: JSON.stringify(workflow, null, 2),
@@ -5932,11 +2961,15 @@ function GenerateWorkspace({ onOpenWorkflowSetup = null }) {
           ? 'video'
           : target === 'music-keyframe'
             ? 'keyframe'
-            : target === 'ad-keyframe'
-              ? 'ad keyframe'
-              : target === 'generate-video'
-                ? 'Generate video'
-                : 'Generate image'
+            : target === 'short-film-video'
+              ? 'short film video'
+              : target === 'short-film-keyframe'
+                ? 'short film keyframe'
+                : target === 'ad-keyframe'
+                  ? 'ad keyframe'
+                  : target === 'generate-video'
+                    ? 'Generate video'
+                    : 'Generate image'
         addComfyLog(validation.ok ? 'ok' : 'warning', validation.ok
           ? `Received custom ${targetLabel} workflow from ComfyUI: ${name}`
           : `Received workflow from ComfyUI but it needs attention: ${validation.message}`)
@@ -6593,6 +3626,52 @@ function GenerateWorkspace({ onOpenWorkflowSetup = null }) {
       }
     }
   }, [yoloMusicCustomVideoWorkflow])
+  const shortFilmCustomKeyframeValidation = useMemo(() => {
+    const text = String(shortFilmCustomKeyframeWorkflow?.jsonText || '').trim()
+    if (!text) {
+      return {
+        ok: false,
+        missing: [],
+        warnings: [],
+        endpoints: {},
+        message: 'No custom workflow loaded yet.',
+      }
+    }
+    try {
+      return validateCustomKeyframeWorkflow(JSON.parse(text))
+    } catch (error) {
+      return {
+        ok: false,
+        missing: ['workflow_json'],
+        warnings: [],
+        endpoints: {},
+        message: error?.message || 'Workflow JSON could not be parsed.',
+      }
+    }
+  }, [shortFilmCustomKeyframeWorkflow])
+  const shortFilmCustomVideoValidation = useMemo(() => {
+    const text = String(shortFilmCustomVideoWorkflow?.jsonText || '').trim()
+    if (!text) {
+      return {
+        ok: false,
+        missing: [],
+        warnings: [],
+        endpoints: {},
+        message: 'No custom video workflow loaded yet.',
+      }
+    }
+    try {
+      return validateCustomVideoWorkflow(JSON.parse(text))
+    } catch (error) {
+      return {
+        ok: false,
+        missing: ['workflow_json'],
+        warnings: [],
+        endpoints: {},
+        message: error?.message || 'Workflow JSON could not be parsed.',
+      }
+    }
+  }, [shortFilmCustomVideoWorkflow])
   const yoloAdCustomKeyframeValidation = useMemo(() => {
     const text = String(yoloAdCustomKeyframeWorkflow?.jsonText || '').trim()
     if (!text) {
@@ -7976,6 +5055,10 @@ function GenerateWorkspace({ onOpenWorkflowSetup = null }) {
       characters = [],
       title = 'Short Film',
       voiceWorkflow = 'text_to_speech',
+      dialogueIds = null,
+      voiceOverrides = {},
+      narratorVoice = '',
+      force = false,
     } = payload || {}
 
     if (voiceWorkflow !== 'text_to_speech') {
@@ -7983,6 +5066,11 @@ function GenerateWorkspace({ onOpenWorkflowSetup = null }) {
       setFormError(message)
       return { queued: 0, skipped: 0, message }
     }
+
+    // Optional subset for single-line re-voice.
+    const dialogueIdFilter = Array.isArray(dialogueIds) && dialogueIds.length > 0
+      ? new Set(dialogueIds.map((id) => String(id)))
+      : null
 
     const lines = (Array.isArray(dialogueLines) ? dialogueLines : [])
       .map((line, index) => ({
@@ -7992,8 +5080,10 @@ function GenerateWorkspace({ onOpenWorkflowSetup = null }) {
         slug: String(line?.slug || '').trim(),
         speaker: String(line?.speaker || '').trim() || 'Character',
         id: String(line?.id || `dialogue-${index + 1}`),
+        isNarration: Boolean(line?.isNarration) || String(line?.slug || '') === 'narrator',
       }))
       .filter((line) => line.text)
+      .filter((line) => !dialogueIdFilter || dialogueIdFilter.has(line.id))
 
     if (lines.length === 0) {
       const message = 'No dialogue lines found yet. Add CHARACTER: line dialogue in the script, then queue voices.'
@@ -8035,13 +5125,18 @@ function GenerateWorkspace({ onOpenWorkflowSetup = null }) {
     const titleToken = slugifyNameToken(title, { fallback: 'short_film', maxLength: 24 })
     const jobs = []
     lines.forEach((line) => {
-      if (activeLineIds.has(line.id)) {
+      // A forced re-voice always re-queues; otherwise skip lines already generating.
+      if (!force && activeLineIds.has(line.id)) {
         skipped += 1
         return
       }
 
-      const character = characterBySlug.get(line.slug) || null
-      const voicePreset = String(character?.voicePreset || '').trim() || 'Roger (male, american)'
+      const character = line.isNarration ? null : (characterBySlug.get(line.slug) || null)
+      const overridePreset = String(voiceOverrides?.[line.id] || '').trim()
+      const defaultPreset = line.isNarration
+        ? (String(narratorVoice || '').trim() || 'George (male, british)')
+        : (String(character?.voicePreset || '').trim() || 'Roger (male, american)')
+      const voicePreset = overridePreset || defaultPreset
       const speakerToken = slugifyNameToken(line.speaker || line.slug, { fallback: 'character', maxLength: 18 })
 
       jobs.push(createQueuedJob({
@@ -8081,6 +5176,7 @@ function GenerateWorkspace({ onOpenWorkflowSetup = null }) {
           text: line.text,
           voicePreset,
           workflow: voiceWorkflow,
+          isNarration: line.isNarration,
         },
       }))
     })
@@ -8114,16 +5210,32 @@ function GenerateWorkspace({ onOpenWorkflowSetup = null }) {
       locations = [],
       title = 'Short Film',
       keyframeWorkflow = 'nano-banana-2',
+      creativeDirection = '',
       resolution: keyframeResolution = null,
+      shotIds = null,
+      promptOverrides = {},
+      force = false,
     } = payload || {}
+
+    // Optional subset for single-shot keyframe regeneration.
+    const shotIdFilter = Array.isArray(shotIds) && shotIds.length > 0
+      ? new Set(shotIds.map((id) => String(id)))
+      : null
 
     const workflow = String(keyframeWorkflow || '').trim()
     const workflowOption = SHORT_FILM_KEYFRAME_WORKFLOW_OPTIONS.find((option) => option.id === workflow)
       || SHORT_FILM_KEYFRAME_WORKFLOW_OPTIONS[0]
     const workflowIdToUse = workflowOption.id
+    const usesCustomKeyframe = workflowIdToUse === CUSTOM_SHORT_FILM_KEYFRAME_WORKFLOW_ID
+    if (usesCustomKeyframe && !shortFilmCustomKeyframeValidation.ok) {
+      const message = shortFilmCustomKeyframeValidation.message || 'Load and validate a custom keyframe workflow before queueing.'
+      setFormError(message)
+      return { queued: 0, skipped: 0, missing: 0, message }
+    }
     const shots = (Array.isArray(shotPlan) ? shotPlan : [])
       .map((shot, index) => ({ ...shot, index }))
       .filter((shot) => String(shot?.keyframe || '').trim())
+      .filter((shot) => !shotIdFilter || shotIdFilter.has(String(shot?.id || `shot-${shot.index + 1}`)))
 
     if (shots.length === 0) {
       const message = 'No planned shots found. Refresh the shot plan before creating keyframes.'
@@ -8137,12 +5249,14 @@ function GenerateWorkspace({ onOpenWorkflowSetup = null }) {
       return { queued: 0, skipped: 0, missing: 0, message }
     }
 
-    const depsOk = await validateDependenciesForQueue(
-      [workflowIdToUse],
-      'short film keyframes'
-    )
-    if (!depsOk) {
-      return { queued: 0, skipped: 0, missing: 0, message: 'Keyframe queue blocked by missing workflow requirements.' }
+    if (!usesCustomKeyframe) {
+      const depsOk = await validateDependenciesForQueue(
+        [workflowIdToUse],
+        'short film keyframes'
+      )
+      if (!depsOk) {
+        return { queued: 0, skipped: 0, missing: 0, message: 'Keyframe queue blocked by missing workflow requirements.' }
+      }
     }
 
     const characterBySlug = new Map()
@@ -8161,19 +5275,23 @@ function GenerateWorkspace({ onOpenWorkflowSetup = null }) {
       location?.reverseAssetId,
       location?.detailAssetId,
     ])
-    const buildPrompt = ({ shot, character, location, usesQwen }) => {
+    const filmLook = String(creativeDirection || '').trim()
+    const buildPrompt = ({ shot, character, location, usesQwen, textToImage: promptTextToImage = false }) => {
       const parts = [
-        'Create one cinematic keyframe still for a short film shot.',
-        `Project: ${title}.`,
-        shot?.scene ? `Scene: ${shot.scene}.` : '',
-        shot?.title ? `Shot: ${shot.title}.` : '',
-        shot?.type ? `Shot type: ${shot.type}.` : '',
-        location?.name ? `Location: ${location.name}. ${location.description || ''}` : '',
-        character?.name ? `Character visible: ${character.name}. ${character.visualNotes || ''}` : '',
-        `Keyframe prompt: ${shot.keyframe}`,
+        'A cinematic film still: the opening frame of one shot from a story-driven short film, composed by a cinematographer with deliberate framing, motivated lighting, and a consistent grade.',
+        shot?.title ? `Story moment: ${shot.title}.` : '',
+        `Frame description: ${shot.keyframe}`,
+        shot?.type ? `Shot size: ${shot.type}.` : '',
+        shot?.camera ? `Camera and lens: ${shot.camera}.` : '',
+        location?.name ? `Location continuity: ${location.name}. ${location.description || ''}` : '',
+        character?.name ? `Character continuity: ${character.name}. ${character.visualNotes || ''}` : '',
+        filmLook ? `Film look and tone (must stay consistent across every shot): ${filmLook}` : '',
         usesQwen
           ? 'Use the attached reference image as the visual anchor. Preserve identity, wardrobe, room geography, lighting continuity, and cinematic realism while creating the requested shot.'
-          : 'Use any attached references for character identity, wardrobe, and location continuity. Make it a production-ready opening frame for image-to-video.',
+          : promptTextToImage
+            ? 'Render entirely from this description. Keep character identity, wardrobe, and location continuity exactly as written so every shot matches. Make it a production-ready opening frame for image-to-video.'
+            : 'Use any attached references for character identity, wardrobe, and location continuity. Make it a production-ready opening frame for image-to-video.',
+        'Directional, motivated light with believable shadows; filmic color grade; real photographic depth of field; composition with clear foreground and background separation.',
         'No text overlays, captions, watermarks, logos, UI, or extra typography.',
       ]
       return parts.map((part) => String(part || '').trim()).filter(Boolean).join('\n')
@@ -8197,10 +5315,15 @@ function GenerateWorkspace({ onOpenWorkflowSetup = null }) {
     let missing = 0
     const titleToken = slugifyNameToken(title, { fallback: 'short_film', maxLength: 24 })
     const usesQwen = workflowIdToUse === 'image-edit'
+    // Z Image Turbo is pure text-to-image: no input image, no reference slots.
+    const textToImage = workflowIdToUse === 'z-image-turbo'
+    // Custom workflows anchor on a reference image via VELORN_INPUT_IMAGE, like Qwen.
+    const usesReferenceInput = usesQwen || usesCustomKeyframe
     const jobs = []
     shots.forEach((shot) => {
       const shotId = String(shot?.id || `shot-${shot.index + 1}`)
-      if (activeOrReadyShotIds.has(shotId)) {
+      // A forced regeneration always re-queues; otherwise skip shots already ready/active.
+      if (!force && activeOrReadyShotIds.has(shotId)) {
         skipped += 1
         return
       }
@@ -8211,7 +5334,7 @@ function GenerateWorkspace({ onOpenWorkflowSetup = null }) {
       const locationReferenceId = getLocationReferenceId(location)
       const primaryReferenceId = characterReferenceId || locationReferenceId
 
-      if (usesQwen && !primaryReferenceId) {
+      if (usesReferenceInput && !primaryReferenceId) {
         missing += 1
         return
       }
@@ -8220,7 +5343,8 @@ function GenerateWorkspace({ onOpenWorkflowSetup = null }) {
         .filter(Boolean)
         .filter((assetId, index, arr) => arr.indexOf(assetId) === index)
 
-      const prompt = buildPrompt({ shot, character, location, usesQwen })
+      const overridePrompt = String(promptOverrides?.[shotId] || '').trim()
+      const prompt = overridePrompt || buildPrompt({ shot, character, location, usesQwen: usesReferenceInput, textToImage })
       const shotToken = slugifyNameToken(shot.title || shotId, { fallback: 'shot', maxLength: 18 })
       const outputResolution = {
         width: Number(keyframeResolution?.width) || resolution.width,
@@ -8230,17 +5354,27 @@ function GenerateWorkspace({ onOpenWorkflowSetup = null }) {
       jobs.push(createQueuedJob({
         category: 'image',
         workflowId: workflowIdToUse,
-        workflowLabel: `Short Film Keyframes (${workflowOption.label})`,
-        needsImage: usesQwen,
-        inputAssetType: usesQwen ? 'image' : null,
-        inputAssetId: usesQwen ? primaryReferenceId : null,
+        workflowLabel: usesCustomKeyframe
+          ? `Short Film Keyframes (${shortFilmCustomKeyframeWorkflow?.name || 'Custom Workflow'})`
+          : `Short Film Keyframes (${workflowOption.label})`,
+        needsImage: usesReferenceInput,
+        inputAssetType: usesReferenceInput ? 'image' : null,
+        inputAssetId: usesReferenceInput ? primaryReferenceId : null,
         inputAssetName: '',
         inputFromTimelineFrame: false,
         prompt,
         seed: Number(seed) + shot.index + 1,
         resolution: outputResolution,
-        referenceAssetId1: usesQwen ? (referenceIds.find((assetId) => assetId !== primaryReferenceId) || null) : (referenceIds[0] || null),
-        referenceAssetId2: usesQwen ? null : (referenceIds[1] || null),
+        referenceAssetId1: usesReferenceInput
+          ? (referenceIds.find((assetId) => assetId !== primaryReferenceId) || null)
+          : (textToImage ? null : (referenceIds[0] || null)),
+        referenceAssetId2: usesReferenceInput || textToImage ? null : (referenceIds[1] || null),
+        customWorkflow: usesCustomKeyframe
+          ? {
+            name: shortFilmCustomKeyframeWorkflow?.name || 'Custom Workflow',
+            jsonText: shortFilmCustomKeyframeWorkflow?.jsonText || '',
+          }
+          : null,
         directorLabel: `${titleToken}_${shotToken}_${shot.index + 1}`,
         shortFilm: {
           kind: 'shot-keyframe',
@@ -8253,7 +5387,7 @@ function GenerateWorkspace({ onOpenWorkflowSetup = null }) {
           characterSlug: shot.characterSlug || '',
           dialogueId: shot.dialogueId || '',
           workflow: workflowIdToUse,
-          sourceReferenceAssetId: usesQwen ? primaryReferenceId : '',
+          sourceReferenceAssetId: usesReferenceInput ? primaryReferenceId : '',
           characterReferenceAssetId: characterReferenceId,
           locationReferenceAssetId: locationReferenceId,
           keyframePrompt: shot.keyframe,
@@ -8263,8 +5397,8 @@ function GenerateWorkspace({ onOpenWorkflowSetup = null }) {
     })
 
     if (jobs.length === 0) {
-      const message = missing > 0 && usesQwen
-        ? `No keyframes queued. Qwen Image Edit needs a character or location reference image for each shot (${missing} missing).`
+      const message = missing > 0 && usesReferenceInput
+        ? `No keyframes queued. ${workflowOption.label} needs a character or location reference image for each shot (${missing} missing).`
         : skipped > 0
           ? 'Those shot keyframes are already queued or ready.'
           : 'No keyframe jobs were queued.'
@@ -8294,6 +5428,8 @@ function GenerateWorkspace({ onOpenWorkflowSetup = null }) {
     resolution.height,
     resolution.width,
     seed,
+    shortFilmCustomKeyframeValidation,
+    shortFilmCustomKeyframeWorkflow,
     validateDependenciesForQueue,
   ])
 
@@ -8424,6 +5560,50 @@ function GenerateWorkspace({ onOpenWorkflowSetup = null }) {
     return { success: true, jobId: job.id, message: 'Queued cloud story suggestion job.' }
   }, [isConnected, validateDependenciesForQueue, seed, createQueuedJob, addComfyLog])
 
+  const handleQueueShortFilmScript = useCallback(async (payload = {}) => {
+    const {
+      title = 'Short Film',
+      prompt = '',
+    } = payload || {}
+
+    const briefPrompt = String(prompt || '').trim()
+    if (!briefPrompt) {
+      const message = 'No brief was provided to generate a script from.'
+      setFormError(message)
+      return { success: false, error: message }
+    }
+
+    if (!isConnected) {
+      const message = 'ComfyUI is not connected yet.'
+      setFormError(message)
+      return { success: false, error: message }
+    }
+
+    const workflowId = 'google-gemini-flash-lite'
+    const depsOk = await validateDependenciesForQueue([workflowId], 'short film script')
+    if (!depsOk) {
+      return { success: false, error: 'Script generation blocked by missing workflow requirements.' }
+    }
+
+    const job = createQueuedJob({
+      category: 'text',
+      workflowId,
+      workflowLabel: 'Short Film Script',
+      needsImage: false,
+      prompt: briefPrompt,
+      seed: Number(seed) + Math.floor(Math.random() * 1000000),
+      shortFilm: {
+        kind: 'script-suggest',
+        title,
+        workflow: workflowId,
+      },
+    })
+
+    setGenerationQueue((prev) => [...prev, job])
+    addComfyLog('status', 'Queued cloud short-film script generation.')
+    return { success: true, jobId: job.id, message: 'Queued cloud script generation job.' }
+  }, [isConnected, validateDependenciesForQueue, seed, createQueuedJob, addComfyLog])
+
   const handleQueueShortFilmLocationImage = useCallback(async (payload = {}) => {
     const {
       location = null,
@@ -8523,12 +5703,29 @@ function GenerateWorkspace({ onOpenWorkflowSetup = null }) {
       characters = [],
       locations = [],
       title = 'Short Film',
+      creativeDirection = '',
+      videoWorkflow = '',
       resolution: videoResolution = null,
       fps: videoFps = 24,
       shotIds = [],
       promptOverrides = {},
       force = false,
     } = payload || {}
+
+    // Silent shots render on the selected engine; dialogue shots always use the
+    // LTX audio workflow for lip-sync.
+    const silentWorkflowOption = SHORT_FILM_VIDEO_WORKFLOW_OPTIONS.find((option) => option.id === String(videoWorkflow || '').trim())
+      || SHORT_FILM_VIDEO_WORKFLOW_OPTIONS[0]
+    const silentWorkflowId = silentWorkflowOption.id
+    const usesCustomVideo = silentWorkflowId === CUSTOM_SHORT_FILM_VIDEO_WORKFLOW_ID
+    const silentWorkflowLabel = usesCustomVideo
+      ? (shortFilmCustomVideoWorkflow?.name || 'Custom Workflow')
+      : silentWorkflowOption.label
+    if (usesCustomVideo && !shortFilmCustomVideoValidation.ok) {
+      const message = shortFilmCustomVideoValidation.message || 'Load and validate a custom video workflow before queueing.'
+      setFormError(message)
+      return { queued: 0, skipped: 0, missingKeyframes: 0, missingVoices: 0, message }
+    }
 
     const targetShotIds = new Set(
       (Array.isArray(shotIds) ? shotIds : [])
@@ -8629,7 +5826,7 @@ function GenerateWorkspace({ onOpenWorkflowSetup = null }) {
       const character = characterBySlug.get(String(shot.characterSlug || dialogue?.slug || '')) || null
       const location = locationBySlug.get(String(shot.locationSlug || '')) || null
       const usesAudio = Boolean(voiceAsset)
-      const workflowIdToUse = usesAudio ? SHORT_FILM_DIALOGUE_VIDEO_WORKFLOW_ID : SHORT_FILM_VIDEO_WORKFLOW_ID
+      const workflowIdToUse = usesAudio ? SHORT_FILM_DIALOGUE_VIDEO_WORKFLOW_ID : silentWorkflowId
       if (!force && hasActiveOrReady(shotId, workflowIdToUse)) {
         skipped += 1
         continue
@@ -8644,12 +5841,19 @@ function GenerateWorkspace({ onOpenWorkflowSetup = null }) {
         location,
         dialogue,
         usesAudio,
+        creativeDirection,
       })
 
       jobs.push(createQueuedJob({
         category: 'video',
         workflowId: workflowIdToUse,
-        workflowLabel: usesAudio ? 'Short Film Videos (LTX 2.3 + Audio)' : 'Short Film Videos (LTX 2.3)',
+        workflowLabel: usesAudio ? 'Short Film Videos (LTX 2.3 + Audio)' : `Short Film Videos (${silentWorkflowLabel})`,
+        customWorkflow: !usesAudio && usesCustomVideo
+          ? {
+            name: shortFilmCustomVideoWorkflow?.name || 'Custom Workflow',
+            jsonText: shortFilmCustomVideoWorkflow?.jsonText || '',
+          }
+          : null,
         needsImage: true,
         inputAssetType: 'image',
         inputAssetId: keyframeAsset.id,
@@ -8698,9 +5902,12 @@ function GenerateWorkspace({ onOpenWorkflowSetup = null }) {
     }
 
     const workflowIdsToValidate = Array.from(new Set(jobs.map((job) => job.workflowId)))
-    const depsOk = await validateDependenciesForQueue(workflowIdsToValidate, 'short film videos')
-    if (!depsOk) {
-      return { queued: 0, skipped, missingKeyframes, missingVoices, message: 'Video queue blocked by missing workflow requirements.' }
+      .filter((id) => id !== CUSTOM_SHORT_FILM_VIDEO_WORKFLOW_ID)
+    if (workflowIdsToValidate.length > 0) {
+      const depsOk = await validateDependenciesForQueue(workflowIdsToValidate, 'short film videos')
+      if (!depsOk) {
+        return { queued: 0, skipped, missingKeyframes, missingVoices, message: 'Video queue blocked by missing workflow requirements.' }
+      }
     }
 
     const confirmed = await confirmLargeQueueBatch(jobs.length, 'short-film video')
@@ -8717,7 +5924,7 @@ function GenerateWorkspace({ onOpenWorkflowSetup = null }) {
       missingVoices > 0 ? `${missingVoices} missing voices` : '',
     ].filter(Boolean)
     setFormError(detail.length > 0 ? `Queued ${jobs.length} videos (${detail.join(', ')}).` : null)
-    const message = `Queued ${jobs.length} LTX 2.3 video${jobs.length === 1 ? '' : 's'}${detail.length > 0 ? ` (${detail.join(', ')})` : ''}.`
+    const message = `Queued ${jobs.length} ${silentWorkflowLabel} video${jobs.length === 1 ? '' : 's'}${detail.length > 0 ? ` (${detail.join(', ')})` : ''}.`
     addComfyLog('status', `Short film videos queued: ${jobs.length} job${jobs.length === 1 ? '' : 's'}`)
     return { queued: jobs.length, skipped, missingKeyframes, missingVoices, message }
   }, [
@@ -8730,6 +5937,8 @@ function GenerateWorkspace({ onOpenWorkflowSetup = null }) {
     resolution.height,
     resolution.width,
     seed,
+    shortFilmCustomVideoValidation,
+    shortFilmCustomVideoWorkflow,
     validateDependenciesForQueue,
   ])
 
@@ -10243,6 +7452,275 @@ function GenerateWorkspace({ onOpenWorkflowSetup = null }) {
     yoloQueueVariants,
     yoloVideoFps,
   ])
+
+  const handleAssembleShortFilmTimeline = useCallback(async (payload = {}) => {
+    if (!timelineAddClip || !timelineAddTrack) {
+      return { ok: false, message: 'Timeline tools are not ready yet.' }
+    }
+
+    const title = String(payload?.title || 'Short Film').trim() || 'Short Film'
+    const shotPlan = Array.isArray(payload?.shotPlan) ? payload.shotPlan : []
+    const characters = Array.isArray(payload?.characters) ? payload.characters : []
+    const dialogueLines = Array.isArray(payload?.dialogueLines) ? payload.dialogueLines : []
+    if (shotPlan.length === 0) {
+      return { ok: false, message: 'Generate a shot plan before assembling the timeline.' }
+    }
+
+    const timelineResolution = {
+      width: Number(payload?.resolution?.width || resolution.width) || null,
+      height: Number(payload?.resolution?.height || resolution.height) || null,
+    }
+    const timelineResolutionLabel = timelineResolution.width && timelineResolution.height
+      ? `${timelineResolution.width}x${timelineResolution.height}`
+      : ''
+    const requestedFps = Number(payload?.fps || yoloVideoFps) || null
+
+    const timelineResult = await ensureGeneratedEditTimeline({
+      name: buildGeneratedEditTimelineName('Short Film', [title, timelineResolutionLabel].filter(Boolean).join(' - ')),
+      width: timelineResolution.width,
+      height: timelineResolution.height,
+      fps: requestedFps,
+      color: '#a855f7',
+    })
+    if (!timelineResult.ok) {
+      setFormError(timelineResult.message)
+      return timelineResult
+    }
+
+    // Correlate finished assets to shots/dialogue via the shortFilm.* metadata,
+    // keeping the most recent asset per key (same "latest by createdAt" idiom the
+    // ad/music assemblers use).
+    const titleMatches = (meta) => !meta?.title || meta.title === title
+    const latestVideoByShotId = new Map()
+    const latestVoiceByDialogueId = new Map()
+    for (const asset of assets || []) {
+      const meta = asset?.shortFilm
+      if (!meta || !titleMatches(meta)) continue
+      const assetTime = new Date(asset.createdAt || 0).getTime()
+      if (asset.type === 'video' && meta.kind === 'shot-video' && meta.shotId) {
+        const key = String(meta.shotId)
+        const prev = latestVideoByShotId.get(key)
+        if (!prev || assetTime >= new Date(prev.createdAt || 0).getTime()) latestVideoByShotId.set(key, asset)
+      } else if (asset.type === 'audio' && meta.kind === 'dialogue-voice' && meta.dialogueId) {
+        const key = String(meta.dialogueId)
+        const prev = latestVoiceByDialogueId.get(key)
+        if (!prev || assetTime >= new Date(prev.createdAt || 0).getTime()) latestVoiceByDialogueId.set(key, asset)
+      }
+    }
+
+    const characterBySlug = new Map(characters.map((c) => [String(c?.slug || ''), c]))
+    const dialogueById = new Map(dialogueLines.map((line) => [String(line?.id || ''), line]))
+
+    const fps = Number(useTimelineStore.getState().timelineFps) || Number(timelineFps) || requestedFps || 24
+    const minClipDuration = 1 / Math.max(1, fps)
+
+    // Lay shots end-to-end on the picture track in plan order; leave a gap for any
+    // shot whose video is not ready yet so the surrounding timing stays intact.
+    const rows = []
+    const missingShots = []
+    let cursor = 0
+    for (const shot of shotPlan) {
+      const shotId = String(shot?.id || '')
+      const requestedDuration = Math.max(0.5, Number(shot?.duration ?? 0) || 4)
+      const videoAsset = shotId ? latestVideoByShotId.get(shotId) || null : null
+      if (!videoAsset) {
+        missingShots.push(shot)
+        cursor += requestedDuration
+        continue
+      }
+      const sourceDuration = Number(videoAsset?.settings?.duration ?? videoAsset?.duration ?? requestedDuration)
+      const safeDuration = Math.max(
+        minClipDuration,
+        Number.isFinite(sourceDuration) && sourceDuration > 0
+          ? Math.min(requestedDuration || sourceDuration, sourceDuration)
+          : requestedDuration
+      )
+      rows.push({ shot, shotId, asset: videoAsset, startTime: cursor, duration: safeDuration })
+      cursor += safeDuration
+    }
+
+    if (rows.length === 0) {
+      const message = 'No ready short-film shot videos found yet. Generate videos first, then assemble the timeline.'
+      setFormError(message)
+      return { ok: false, message, missingCount: missingShots.length }
+    }
+
+    // Idempotent re-assembly: drop clips (and their transitions) from a prior
+    // short-film assembly before re-inserting (mirrors handleAssembleAdTimeline).
+    const timelineState = useTimelineStore.getState()
+    const previousAssemblyClipIds = (timelineState.clips || [])
+      .filter((clip) => clip?.metadata?.shortFilmTimelineAssembly?.mode === SHORT_FILM_TIMELINE_ASSEMBLY_MODE)
+      .map((clip) => clip.id)
+    const previousAssemblyClipIdSet = new Set(previousAssemblyClipIds)
+    timelineState.saveToHistory?.()
+    if (previousAssemblyClipIds.length > 0) {
+      useTimelineStore.setState((state) => {
+        const nextTransitions = (state.transitions || []).filter((transition) => (
+          !previousAssemblyClipIdSet.has(transition.clipId)
+          && !previousAssemblyClipIdSet.has(transition.clipAId)
+          && !previousAssemblyClipIdSet.has(transition.clipBId)
+        ))
+        const selectedTransitionStillExists = nextTransitions.some((transition) => transition.id === state.selectedTransitionId)
+        return {
+          clips: state.clips.filter((clip) => !previousAssemblyClipIdSet.has(clip.id)),
+          transitions: nextTransitions,
+          selectedClipIds: state.selectedClipIds.filter((clipId) => !previousAssemblyClipIdSet.has(clipId)),
+          selectedTransitionId: selectedTransitionStillExists ? state.selectedTransitionId : null,
+        }
+      })
+    }
+
+    const assembledAt = new Date().toISOString()
+    const createdTrackIds = new Set()
+    const getOrCreateTrack = (type, name, trackOptions = {}) => {
+      let track = useTimelineStore.getState().tracks.find((candidate) => (
+        candidate?.type === type && candidate?.name === name
+      ))
+      if (!track) {
+        track = timelineAddTrack(type, { ...trackOptions, name })
+        if (track?.id) createdTrackIds.add(track.id)
+      }
+      return track
+    }
+
+    const stampMeta = (kind, extra = {}) => ({
+      shortFilmTimelineAssembly: {
+        mode: SHORT_FILM_TIMELINE_ASSEMBLY_MODE,
+        kind,
+        assembledAt,
+        title,
+        ...extra,
+      },
+    })
+
+    const pictureTrack = getOrCreateTrack('video', SHORT_FILM_PICTURE_TRACK_NAME)
+    if (!pictureTrack) {
+      const message = 'Could not create the short-film picture track on the timeline.'
+      setFormError(message)
+      return { ok: false, message }
+    }
+
+    let insertedVideoClips = 0
+    let insertedVoiceClips = 0
+    // Picture clips whose baked audio we mute because a clean standalone voice
+    // clip is taking over the dialogue on a VO track (prevents doubled/echoed audio).
+    const mutedPictureClipIds = []
+    for (const row of rows) {
+      const dialogue = row.shot?.dialogueId ? dialogueById.get(String(row.shot.dialogueId)) : null
+      const voiceAsset = row.shot?.dialogueId ? latestVoiceByDialogueId.get(String(row.shot.dialogueId)) || null : null
+      const linkGroupId = voiceAsset
+        ? `link-short-film-${row.asset?.id || 'asset'}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`
+        : undefined
+
+      const clip = timelineAddClip(pictureTrack.id, row.asset, row.startTime, fps, {
+        duration: row.duration,
+        saveHistory: false,
+        selectAfterAdd: false,
+        resolveOverlaps: false,
+        ...(linkGroupId ? { linkGroupId } : {}),
+        metadata: stampMeta('video', {
+          shotId: row.shotId,
+          assetId: row.asset?.id || '',
+          startTime: row.startTime,
+          length: row.duration,
+        }),
+      })
+      if (!clip) continue
+      insertedVideoClips += 1
+
+      if (voiceAsset) {
+        // Place the clean TTS voice clip on a per-character (or narration) audio track,
+        // linked to the picture clip so they move together. The picture clip's own
+        // (baked/generated) audio is muted below so the VO track is the single source.
+        const isNarration = Boolean(dialogue?.isNarration) || String(dialogue?.slug || '') === 'narrator'
+        const speakerName = characterBySlug.get(String(dialogue?.slug || ''))?.name || dialogue?.speaker || 'Voice'
+        const voTrackName = isNarration ? SHORT_FILM_NARRATION_TRACK_NAME : getShortFilmVoTrackName(speakerName)
+        const voTrack = getOrCreateTrack('audio', voTrackName, { channels: 'stereo' })
+        if (voTrack) {
+          const voDuration = Number(voiceAsset?.settings?.duration ?? voiceAsset?.duration ?? row.duration) || row.duration
+          const voClip = timelineAddClip(voTrack.id, voiceAsset, clip.startTime, fps, {
+            duration: voDuration,
+            saveHistory: false,
+            selectAfterAdd: false,
+            resolveOverlaps: false,
+            linkGroupId,
+            metadata: stampMeta(isNarration ? 'narration-audio' : 'dialogue-audio', {
+              shotId: row.shotId,
+              dialogueId: String(row.shot?.dialogueId || ''),
+              assetId: voiceAsset?.id || '',
+              startTime: clip.startTime,
+              length: voDuration,
+            }),
+          })
+          if (voClip) {
+            insertedVoiceClips += 1
+            mutedPictureClipIds.push(clip.id)
+          }
+        }
+      }
+    }
+
+    // Mute the baked audio on picture clips that were handed a dedicated VO clip.
+    if (mutedPictureClipIds.length > 0) {
+      const mutedSet = new Set(mutedPictureClipIds)
+      useTimelineStore.setState((state) => ({
+        clips: state.clips.map((clip) => (
+          mutedSet.has(clip.id) ? { ...clip, audioEnabled: false } : clip
+        )),
+      }))
+    }
+
+    // Empty SFX / room-tone scaffold track so the editor has a labeled place for it.
+    getOrCreateTrack('audio', SHORT_FILM_SFX_TRACK_NAME, { channels: 'stereo' })
+
+    const message = [
+      `Assembled ${insertedVideoClips} short-film shot${insertedVideoClips === 1 ? '' : 's'}`,
+      insertedVoiceClips > 0 ? `${insertedVoiceClips} voice-over clip${insertedVoiceClips === 1 ? '' : 's'}` : '',
+      `in "${timelineResult.timelineName}"`,
+      missingShots.length > 0 ? `${missingShots.length} shot${missingShots.length === 1 ? '' : 's'} without video skipped` : '',
+    ].filter(Boolean).join(' · ')
+
+    setFormError(null)
+    addComfyLog('status', `${message}.`)
+    if (createdTrackIds.size > 0) {
+      addComfyLog('status', `Created ${createdTrackIds.size} short-film timeline track${createdTrackIds.size === 1 ? '' : 's'}.`)
+    }
+    return {
+      ok: true,
+      message,
+      insertedVideoClips,
+      insertedVoiceClips,
+      missingCount: missingShots.length,
+      replacedCount: previousAssemblyClipIds.length,
+      timelineName: timelineResult.timelineName,
+    }
+  }, [
+    addComfyLog,
+    assets,
+    resolution.height,
+    resolution.width,
+    setFormError,
+    timelineAddClip,
+    timelineAddTrack,
+    timelineFps,
+    yoloVideoFps,
+  ])
+
+  // Expose the short-film pipeline imperatively through the director bridge so
+  // agent surfaces can drive it without the wizard UI. The ref is refreshed every
+  // render so the bridge always sees the latest handler closures.
+  const shortFilmHandlersRef = useRef({})
+  shortFilmHandlersRef.current = {
+    queueVoices: handleQueueShortFilmVoices,
+    queueKeyframes: handleQueueShortFilmKeyframes,
+    queueVideos: handleQueueShortFilmVideos,
+    queueCharacterImage: handleQueueShortFilmCharacterImage,
+    queueLocationImage: handleQueueShortFilmLocationImage,
+    queueStorySuggest: handleQueueShortFilmStorySuggest,
+    queueScript: handleQueueShortFilmScript,
+    assembleTimeline: handleAssembleShortFilmTimeline,
+  }
+  useEffect(() => registerShortFilmHandlers(shortFilmHandlersRef), [])
 
   const handleMusicStyleCardApply = useCallback((notes) => {
     const snippet = String(notes || '').trim()
@@ -13064,820 +10542,6 @@ function GenerateWorkspace({ onOpenWorkflowSetup = null }) {
     validateDependenciesForQueue,
   ])
 
-  // Poll for result
-  const pollForResult = async (promptId, wfId, onProgress, expectedOutputPrefix = '') => {
-    // Hard absolute cap (belt-and-suspenders). Long video workflows like
-    // WAN 2.2 14B i2v routinely take 15–45 minutes on a single 24 GB GPU,
-    // so a static 10-minute ceiling was falsely flagging healthy runs as
-    // "finished but no output detected". Fall back to idle-activity
-    // detection instead of a fixed wall clock.
-    const MAX_TOTAL_MS = 4 * 60 * 60 * 1000 // 4 hours absolute ceiling
-    const IDLE_TIMEOUT_MS = 10 * 60 * 1000 // bail if no WS activity for 10 min
-    const POLL_INTERVAL_MS = 1000
-    let consecutivePollErrors = 0
-    const maxConsecutivePollErrors = 15
-
-    // Track websocket activity for this specific promptId so we can tell
-    // a long-running generation apart from a dead/stalled one.
-    const startedAt = Date.now()
-    let lastActivityAt = startedAt
-    let wsReportedSuccess = false
-    let wsReportedComplete = false // executing=null fires on both success and error
-    const matchesPrompt = (pid) => !pid || !promptId || String(pid) === String(promptId)
-    const bumpActivity = (evt) => {
-      if (!evt) return
-      if (matchesPrompt(evt.promptId)) lastActivityAt = Date.now()
-    }
-    const onExecutionSuccess = (evt) => {
-      if (matchesPrompt(evt?.promptId)) {
-        wsReportedSuccess = true
-        lastActivityAt = Date.now()
-      }
-    }
-    const onExecutingComplete = (evt) => {
-      if (matchesPrompt(evt?.promptId)) {
-        wsReportedComplete = true
-        lastActivityAt = Date.now()
-      }
-    }
-    const wsSubs = [
-      ['progress', bumpActivity],
-      ['executing', bumpActivity],
-      ['executed', bumpActivity],
-      ['execution_start', bumpActivity],
-      ['execution_cached', bumpActivity],
-      ['execution_success', onExecutionSuccess],
-      ['execution_error', bumpActivity],
-      ['execution_interrupted', bumpActivity],
-      ['complete', onExecutingComplete],
-    ]
-    for (const [evt, fn] of wsSubs) {
-      try { comfyui.on(evt, fn) } catch (_) { /* ignore */ }
-    }
-    const detachWsListeners = () => {
-      for (const [evt, fn] of wsSubs) {
-        try { comfyui.off(evt, fn) } catch (_) { /* ignore */ }
-      }
-    }
-
-    // Helper: extract filename from various ComfyUI API formats (old dict-based and new SavedResult)
-    const getFilename = (item) => item?.filename || item?.file || item?.name
-    const getSubfolder = (item) => item?.subfolder || item?.sub_folder || ''
-    const getOutputType = (item) => item?.type || item?.folder_type || 'output'
-
-    // Helper: check if a filename looks like a video file
-    const isVideoFilename = (fn) => typeof fn === 'string' && /\.(mp4|webm|gif|mov|avi|mkv)$/i.test(fn)
-    // Helper: check if a filename looks like an image file
-    const isImageFilename = (fn) => typeof fn === 'string' && /\.(png|jpg|jpeg|webp|bmp|tiff)$/i.test(fn)
-    // Helper: check if a filename looks like an audio file
-    const isAudioFilename = (fn) => typeof fn === 'string' && /\.(mp3|wav|ogg|flac|aac|m4a)$/i.test(fn)
-
-    const normalizedExpectedPrefix = String(expectedOutputPrefix || '')
-      .trim()
-      .split('/')
-      .pop()
-      .toLowerCase()
-    const matchesExpectedPrefix = (filename) => {
-      if (!normalizedExpectedPrefix) return true
-      return String(filename || '').toLowerCase().startsWith(normalizedExpectedPrefix)
-    }
-
-    // Helper: try to extract a media result from a single output item
-    const extractFromItem = (item) => {
-      const fn = getFilename(item)
-      if (!fn) return null
-      return { filename: fn, subfolder: getSubfolder(item), outputType: getOutputType(item) }
-    }
-    const isInputOutputType = (info) => String(info?.outputType || '').toLowerCase() === 'input'
-    const scoreOutput = (info) => {
-      const outputType = String(info?.outputType || '').toLowerCase()
-      const subfolder = String(info?.subfolder || '').toLowerCase()
-      let score = 0
-      if (outputType === 'output') score += 100
-      if (outputType === 'temp') score -= 50
-      if (subfolder.includes('video')) score += 10
-      return score
-    }
-    const pickBestFromItems = (items, predicate) => {
-      if (!Array.isArray(items) || items.length === 0) return null
-      const candidates = items
-        .map(extractFromItem)
-        .filter((info) => info && (!predicate || predicate(info)))
-      if (candidates.length === 0) return null
-      candidates.sort((a, b) => scoreOutput(b) - scoreOutput(a))
-      return candidates[0]
-    }
-
-    // Prefix-agnostic scan. Used as a last-resort fallback when the strict
-    // prefix-bound scan comes up empty but ComfyUI reported the prompt as
-    // completed. The history response is already scoped to this promptId
-    // (`/history/<id>`), so any output file we see here is guaranteed to
-    // belong to *this* generation — the prefix match only existed as a
-    // belt-and-suspenders extra check. When ComfyUI sanitizes or truncates
-    // the filename (long job IDs, odd characters, custom nodes that mangle
-    // the prefix) the strict scan silently drops a valid result; this
-    // fallback recovers it.
-    const scanOutputsAnyPrefix = (outputsMap, { preferVideo = false } = {}) => {
-      if (!outputsMap || typeof outputsMap !== 'object') return null
-      const collected = [] // { kind, filename, subfolder, outputType, nodeId, key }
-      for (const nodeId of Object.keys(outputsMap)) {
-        const nodeOut = outputsMap[nodeId]
-        if (!nodeOut || typeof nodeOut !== 'object') continue
-        for (const key of Object.keys(nodeOut)) {
-          const val = nodeOut[key]
-          if (!Array.isArray(val) || val.length === 0) continue
-          for (const item of val) {
-            const info = extractFromItem(item)
-            if (!info || isInputOutputType(info)) continue
-            let kind = null
-            if (isVideoFilename(info.filename)) kind = 'video'
-            else if (isAudioFilename(info.filename)) kind = 'audio'
-            else if (isImageFilename(info.filename)) kind = 'image'
-            if (!kind) continue
-            collected.push({ kind, nodeId, key, ...info })
-          }
-        }
-      }
-      if (collected.length === 0) return null
-      collected.sort((a, b) => {
-        if (preferVideo) {
-          const av = a.kind === 'video' ? 1 : 0
-          const bv = b.kind === 'video' ? 1 : 0
-          if (av !== bv) return bv - av
-        }
-        return scoreOutput(b) - scoreOutput(a)
-      })
-      const picked = collected[0]
-      if (picked.kind === 'video') {
-        return { type: 'video', filename: picked.filename, subfolder: picked.subfolder, outputType: picked.outputType }
-      }
-      if (picked.kind === 'audio') {
-        return { type: 'audio', filename: picked.filename, subfolder: picked.subfolder, outputType: picked.outputType }
-      }
-      const imageItems = collected
-        .filter((c) => c.kind === 'image')
-        .map((c) => ({ type: 'image', filename: c.filename, subfolder: c.subfolder, outputType: c.outputType }))
-      if (imageItems.length > 0) return { type: 'images', items: imageItems }
-      return null
-    }
-
-    try {
-    let stalledBail = false
-    // Hysteresis: once ComfyUI reports success over WS we fetch a few more
-    // times if outputs haven't appeared yet (SaveVideo/ffmpeg can finish
-    // writing a split second after the success event fires).
-    let postSuccessTries = 0
-    const MAX_POST_SUCCESS_TRIES = 8
-    while (true) {
-      const now = Date.now()
-      const elapsed = now - startedAt
-      const idleFor = now - lastActivityAt
-      if (elapsed > MAX_TOTAL_MS) break
-      if (!wsReportedSuccess && idleFor > IDLE_TIMEOUT_MS) {
-        stalledBail = true
-        break
-      }
-      if (wsReportedSuccess && postSuccessTries >= MAX_POST_SUCCESS_TRIES) break
-
-      await new Promise(r => setTimeout(r, POLL_INTERVAL_MS))
-      if (wsReportedSuccess) postSuccessTries += 1
-
-      // Progress heuristic: map elapsed time onto a slow 0→90 curve until
-      // we get a real completion signal. (Real fine-grained % comes from
-      // the WS `progress` event stream that useComfyUI listens to.)
-      const progressPct = Math.min(90, (elapsed / (15 * 60 * 1000)) * 90)
-      onProgress(progressPct)
-
-      try {
-        const history = await comfyui.getHistory(promptId)
-        consecutivePollErrors = 0
-        // ComfyUI may return { [promptId]: { outputs } } or (for /history/id) { outputs } at top level
-        const outputs = history?.[promptId]?.outputs ?? history?.outputs
-        const topStatus = history?.[promptId]?.status ?? history?.status
-
-        // Short-circuit on ComfyUI execution errors. If the prompt failed
-        // (e.g. OOM, bad input, crashed custom node) ComfyUI marks the
-        // history entry with status_str='error' and completed=false. The
-        // old success-only check meant we kept polling for the full 10
-        // minute window before giving up with a misleading "output could
-        // not be detected" message. Instead, surface the real cause.
-        if (topStatus && topStatus.status_str === 'error') {
-          let errNodeId = null
-          let errNodeType = null
-          let errMessage = null
-          const msgs = Array.isArray(topStatus.messages) ? topStatus.messages : []
-          for (let mi = msgs.length - 1; mi >= 0; mi -= 1) {
-            const entry = msgs[mi]
-            if (!Array.isArray(entry) || entry.length < 2) continue
-            const [evtName, evtData] = entry
-            if (evtName === 'execution_error' && evtData && typeof evtData === 'object') {
-              errNodeId = evtData.node_id != null ? String(evtData.node_id) : null
-              errNodeType = evtData.node_type ? String(evtData.node_type) : null
-              errMessage = typeof evtData.exception_message === 'string'
-                ? evtData.exception_message
-                : null
-              break
-            }
-            if (evtName === 'execution_interrupted' && evtData && typeof evtData === 'object') {
-              errNodeId = evtData.node_id != null ? String(evtData.node_id) : null
-              errNodeType = evtData.node_type ? String(evtData.node_type) : null
-              errMessage = 'Execution interrupted'
-              break
-            }
-          }
-          const nodeLabel = errNodeId
-            ? `node ${errNodeId}${errNodeType ? ` (${errNodeType})` : ''}`
-            : 'unknown node'
-          const friendly = errMessage
-            ? `ComfyUI failed at ${nodeLabel}: ${errMessage}`
-            : `ComfyUI reported an execution error at ${nodeLabel}`
-          try {
-            window.electronAPI?.comfyLauncher?.appendLog?.({
-              stream: 'event',
-              text: `✗ Prompt ${String(promptId || '').slice(0, 8)}: ${friendly}`,
-            })
-          } catch (_) { /* ignore */ }
-          console.error('[pollForResult]', friendly, { promptId, messages: msgs })
-          const err = new Error(friendly)
-          err.comfyNodeId = errNodeId
-          err.comfyNodeType = errNodeType
-          err.isComfyExecutionError = true
-          throw err
-        }
-
-        if (!outputs || typeof outputs !== 'object') continue
-
-      // ── TEXT detection: if it's a text-only workflow ──
-      if (wfId === 'google-gemini-flash-lite') {
-        const preferredKeys = [
-          'preview_text', 'TEXT', 'text', 'STRING', 'string',
-          'preview_markdown', 'markdown', 'result'
-        ]
-        for (const nodeOutput of Object.values(outputs)) {
-          if (!nodeOutput || typeof nodeOutput !== 'object') continue
-          for (const key of preferredKeys) {
-            const value = nodeOutput[key]
-            if (typeof value === 'string' && value.trim()) {
-              return { type: 'text', text: value.trim() }
-            }
-            if (Array.isArray(value)) {
-              const joined = value
-                .map((entry) => (typeof entry === 'string' ? entry : ''))
-                .join('\n')
-                .trim()
-              if (joined) return { type: 'text', text: joined }
-            }
-          }
-          for (const value of Object.values(nodeOutput)) {
-            if (typeof value === 'string' && value.trim()) {
-              return { type: 'text', text: value.trim() }
-            }
-            if (Array.isArray(value)) {
-              const joined = value
-                .map((entry) => (typeof entry === 'string' ? entry : ''))
-                .join('\n')
-                .trim()
-              if (joined) return { type: 'text', text: joined }
-            }
-          }
-        }
-      }
-
-        // ── VIDEO detection: scan ALL nodes, ALL keys ──
-        // Collect every matching video: multi-output templates (e.g. imported
-        // graphs that save both a result and a side-by-side comparison) write
-        // more than one, and returning only the first drops the real output.
-        const videos = []
-        const videoSignatures = new Set()
-        const pushUniqueVideo = (info) => {
-          if (!info?.filename) return
-          const signature = `${info.filename}|${info.subfolder || ''}|${info.outputType || 'output'}`
-          if (videoSignatures.has(signature)) return
-          videoSignatures.add(signature)
-          videos.push(info)
-        }
-        for (const nodeId of Object.keys(outputs)) {
-          const nodeOut = outputs[nodeId]
-          if (!nodeOut || typeof nodeOut !== 'object') continue
-
-          // Check known video array keys
-          for (const key of ['videos', 'gifs', 'video']) {
-            const items = nodeOut[key]
-            if (Array.isArray(items) && items.length > 0) {
-              const info = pickBestFromItems(items, (entry) => (
-                isVideoFilename(entry.filename) && matchesExpectedPrefix(entry.filename) && !isInputOutputType(entry)
-              ))
-              if (info) {
-                console.log(`[pollForResult] Found video in node ${nodeId}.${key}:`, info)
-                pushUniqueVideo(info)
-              }
-            }
-          }
-
-          // Check ANY array-valued key for items with video-like filenames
-          for (const key of Object.keys(nodeOut)) {
-            if (['videos', 'gifs', 'video'].includes(key)) continue // already checked
-            const val = nodeOut[key]
-            if (Array.isArray(val) && val.length > 0) {
-              const info = pickBestFromItems(val, (entry) => (
-                isVideoFilename(entry.filename) && matchesExpectedPrefix(entry.filename) && !isInputOutputType(entry)
-              ))
-              if (info && isVideoFilename(info.filename)) {
-                console.log(`[pollForResult] Found video in node ${nodeId}.${key} (by extension):`, info)
-                pushUniqueVideo(info)
-              }
-            }
-          }
-        }
-        if (videos.length === 1) return { type: 'video', ...videos[0] }
-        if (videos.length > 1) return { type: 'videos', items: videos.map((info) => ({ type: 'video', ...info })) }
-
-        // ── IMAGE detection: scan ALL nodes, ALL keys ──
-        const images = []
-        const imageSignatures = new Set()
-        const pushUniqueImage = (info) => {
-          if (!info || !info.filename) return
-          const signature = `${info.filename}|${info.subfolder || ''}|${info.outputType || 'output'}`
-          if (imageSignatures.has(signature)) return
-          imageSignatures.add(signature)
-          images.push({ type: 'image', ...info })
-        }
-        for (const nodeId of Object.keys(outputs)) {
-          const nodeOut = outputs[nodeId]
-          if (!nodeOut || typeof nodeOut !== 'object') continue
-
-          // Check known image key
-          if (Array.isArray(nodeOut.images)) {
-            for (const img of nodeOut.images) {
-              const info = extractFromItem(img)
-              if (
-                info &&
-                isImageFilename(info.filename) &&
-                matchesExpectedPrefix(info.filename) &&
-                !isInputOutputType(info)
-              ) {
-                pushUniqueImage(info)
-              }
-            }
-          }
-
-          // Check any other array key with image-like filenames
-          for (const key of Object.keys(nodeOut)) {
-            if (key === 'images') continue
-            const val = nodeOut[key]
-            if (Array.isArray(val) && val.length > 0) {
-              for (const item of val) {
-                const info = extractFromItem(item)
-                if (info && isImageFilename(info.filename) && matchesExpectedPrefix(info.filename) && !isInputOutputType(info)) {
-                  pushUniqueImage(info)
-                }
-              }
-            }
-          }
-        }
-        if (images.length > 0) {
-          console.log(`[pollForResult] Found ${images.length} image(s):`, images)
-          return { type: 'images', items: images }
-        }
-
-        // ── AUDIO detection: scan ALL nodes, ALL keys ──
-        for (const nodeId of Object.keys(outputs)) {
-          const nodeOut = outputs[nodeId]
-          if (!nodeOut || typeof nodeOut !== 'object') continue
-
-          // Check known audio key
-          if (nodeOut.audio) {
-            const aud = Array.isArray(nodeOut.audio) ? nodeOut.audio[0] : nodeOut.audio
-            const info = extractFromItem(aud)
-            if (info && matchesExpectedPrefix(info.filename) && !isInputOutputType(info)) {
-              console.log(`[pollForResult] Found audio in node ${nodeId}:`, info)
-              return { type: 'audio', ...info }
-            }
-          }
-
-          // Check any array key with audio-like filenames
-          for (const key of Object.keys(nodeOut)) {
-            if (key === 'audio') continue
-            const val = nodeOut[key]
-            if (Array.isArray(val) && val.length > 0) {
-              const info = extractFromItem(val[0])
-              if (info && isAudioFilename(info.filename) && matchesExpectedPrefix(info.filename) && !isInputOutputType(info)) {
-                console.log(`[pollForResult] Found audio in node ${nodeId}.${key} (by extension):`, info)
-                return { type: 'audio', ...info }
-              }
-            }
-          }
-        }
-
-        // Check status for completion - if completed but nothing found, log and keep trying briefly
-        const status = history?.[promptId]?.status ?? history?.status
-        if (status?.completed || status?.status_str === 'success') {
-          // Log the full outputs for debugging
-          console.warn('[pollForResult] Generation completed but no output detected. Full outputs:', JSON.stringify(outputs, null, 2))
-          console.warn('[pollForResult] Output node keys:', Object.keys(outputs))
-          for (const nodeId of Object.keys(outputs)) {
-            console.warn(`[pollForResult] Node ${nodeId} keys:`, Object.keys(outputs[nodeId] || {}))
-          }
-          // Give it a few more tries in case outputs are still being written
-          const preferVideoFallback = isSingleVideoWorkflowId(wfId)
-          let retryOutputs = null
-          if (Date.now() - startedAt < MAX_TOTAL_MS - 5000) {
-            onProgress(92)
-            await new Promise(r => setTimeout(r, 2000))
-            // Re-fetch and try once more
-            const retryHistory = await comfyui.getHistory(promptId)
-            retryOutputs = retryHistory?.[promptId]?.outputs ?? retryHistory?.outputs
-            if (retryOutputs && typeof retryOutputs === 'object') {
-              // Re-run the strict scan first — outputs may have finished
-              // flushing during the 2s wait.
-              for (const nodeId of Object.keys(retryOutputs)) {
-                const nodeOut = retryOutputs[nodeId]
-                if (!nodeOut || typeof nodeOut !== 'object') continue
-                for (const key of Object.keys(nodeOut)) {
-                  const val = nodeOut[key]
-                  if (Array.isArray(val) && val.length > 0) {
-                    const info = pickBestFromItems(val, (entry) => matchesExpectedPrefix(entry.filename) && !isInputOutputType(entry))
-                    if (info) {
-                      console.log(`[pollForResult] Retry found result in node ${nodeId}.${key}:`, info)
-                      if (isVideoFilename(info.filename)) return { type: 'video', ...info }
-                      if (isAudioFilename(info.filename)) return { type: 'audio', ...info }
-                      if (isImageFilename(info.filename)) return { type: 'images', items: [{ type: 'image', ...info }] }
-                      if (preferVideoFallback) return { type: 'video', ...info }
-                      return { type: 'images', items: [{ type: 'image', ...info }] }
-                    }
-                  }
-                }
-              }
-            }
-          }
-
-          // Last resort: drop the prefix constraint. The history is already
-          // scoped to this promptId, so any non-input output file in the
-          // response is necessarily from *this* generation. This recovers
-          // the WAN 2.2 / LTX2 "finished but could not find the video
-          // output" failure mode where ComfyUI sanitizes the filename (or
-          // a custom node mangles the prefix) just enough to break the
-          // strict scan.
-          const fallbackOutputs = retryOutputs && typeof retryOutputs === 'object' ? retryOutputs : outputs
-          const fallback = scanOutputsAnyPrefix(fallbackOutputs, { preferVideo: preferVideoFallback })
-          if (fallback) {
-            const diag = fallback.type === 'images'
-              ? `prefix-agnostic fallback matched ${fallback.items.length} image(s); first=${fallback.items[0]?.filename}`
-              : `prefix-agnostic fallback matched ${fallback.type}=${fallback.filename}`
-            console.warn(`[pollForResult] ${diag}. Expected prefix was "${normalizedExpectedPrefix}".`)
-            try {
-              window.electronAPI?.comfyLauncher?.appendLog?.({
-                stream: 'event',
-                text: `! Prompt ${String(promptId || '').slice(0, 8)}: output filename did not match expected prefix "${normalizedExpectedPrefix}". Recovered via fallback (${diag}).`,
-              })
-            } catch (_) { /* ignore */ }
-            return fallback
-          }
-
-          // Absolutely nothing found. Surface enough diagnostic info for
-          // the user to see in the launcher log what ComfyUI actually
-          // returned — otherwise the failure is silent from the user's
-          // perspective ("generation finished but output missing").
-          try {
-            const diagOutputs = fallbackOutputs || {}
-            const nodeSummaries = Object.keys(diagOutputs).map((nodeId) => {
-              const keys = Object.keys(diagOutputs[nodeId] || {})
-              return `${nodeId}=[${keys.join(',') || 'empty'}]`
-            })
-            window.electronAPI?.comfyLauncher?.appendLog?.({
-              stream: 'event',
-              text: `✗ Prompt ${String(promptId || '').slice(0, 8)}: completed but no usable output found. Expected prefix "${normalizedExpectedPrefix}". Node outputs: ${nodeSummaries.join(' ') || '(none)'}`,
-            })
-            console.error('[pollForResult] Retry also found nothing. Outputs:', JSON.stringify(diagOutputs, null, 2))
-          } catch (_) { /* ignore */ }
-          break
-        }
-
-      } catch (err) {
-        if (err && err.isComfyExecutionError) {
-          throw err
-        }
-        consecutivePollErrors += 1
-        console.warn(`Poll error (${consecutivePollErrors}/${maxConsecutivePollErrors}):`, err)
-        if (consecutivePollErrors >= maxConsecutivePollErrors) {
-          throw new Error('Lost connection to ComfyUI while waiting for generation result')
-        }
-      }
-    }
-
-    // Loop exited without finding output.
-    if (stalledBail) {
-      const minutes = Math.round(IDLE_TIMEOUT_MS / 60000)
-      const msg = `ComfyUI stopped reporting progress for more than ${minutes} minutes. The generation may be stuck or ComfyUI may have crashed.`
-      try {
-        window.electronAPI?.comfyLauncher?.appendLog?.({
-          stream: 'event',
-          text: `✗ Prompt ${String(promptId || '').slice(0, 8)}: ${msg}`,
-        })
-      } catch (_) { /* ignore */ }
-      throw new Error(msg)
-    }
-    return null
-    } finally {
-      detachWsListeners()
-    }
-  }
-
-  // Save generation result to project assets
-  const saveGenerationResult = async (result, wfId, job) => {
-    const targetProjectHandle = job?.originProject?.handle || currentProjectHandle
-    if (!targetProjectHandle) return { didImportAny: false, importedAssets: [] }
-    const importsIntoActiveProject = areProjectHandlesSame(targetProjectHandle, currentProjectHandle)
-    let didImportAny = false
-    const importedAssets = []
-
-    const markImportedSignature = (type, filename, subfolder = '', outputType = 'output') => {
-      if (!filename) return false
-      const signature = `${type}:${filename}|${subfolder}|${outputType}`
-      if (importedMediaSignaturesRef.current.has(signature)) return true
-      importedMediaSignaturesRef.current.add(signature)
-      return false
-    }
-
-    const jobPrompt = job?.prompt || ''
-    const jobTags = job?.musicTags || ''
-    const autoName = generateName(jobPrompt || jobTags || wfId)
-    const directorMeta = job?.yolo && typeof job.yolo === 'object' ? { ...job.yolo } : null
-    const shortFilmMeta = job?.shortFilm && typeof job.shortFilm === 'object' ? { ...job.shortFilm } : null
-    const resolvedName = directorMeta
-      ? buildDirectorAssetDisplayName(directorMeta, job?.workflowId || wfId)
-      : autoName
-    const jobDuration = job?.duration
-    const jobFps = job?.fps
-    const jobResolution = job?.resolution
-    const jobSeed = job?.seed
-    const sanitizeFolderSegment = (value, fallback = 'Workflow') => {
-      const cleaned = String(value || fallback)
-        .replace(/[<>:"/\\|?*\u0000-\u001F]/g, ' ')
-        .replace(/\s+/g, ' ')
-        .trim()
-      return cleaned || fallback
-    }
-    const getWorkflowFolderName = (kind) => sanitizeFolderSegment(
-      buildDirectorGeneratedFolderName(directorMeta, job?.workflowId || wfId, kind)
-        || job?.workflowLabel
-        || getWorkflowDisplayLabel(job?.workflowId || wfId)
-        || wfId,
-      'Workflow'
-    )
-    const generatedFolderPath = (kind) => [
-      ...(GENERATED_ASSET_FOLDERS[kind] || ['Generated']),
-      getWorkflowFolderName(kind),
-    ]
-    const requestedOutputFolderId = String(job?.folderId || job?.outputFolderId || '').trim() || null
-    const activeFolderExists = (folderId) => {
-      if (!folderId || !importsIntoActiveProject) return false
-      return (useAssetsStore.getState().folders || []).some((folder) => folder?.id === folderId)
-    }
-    const getGeneratedFolderId = (kind, pathSegments) => {
-      if (!importsIntoActiveProject) return null
-      if (requestedOutputFolderId && activeFolderExists(requestedOutputFolderId)) return requestedOutputFolderId
-      return ensureAssetFolderPath(pathSegments || generatedFolderPath(kind))
-    }
-    const saveImportedAssetRecord = async (assetRecord, folderPathSegments) => {
-      if (importsIntoActiveProject) {
-        const addedAsset = addAsset(assetRecord)
-        try {
-          await saveProject()
-        } catch (error) {
-          console.warn('Failed to immediately save generated asset to active project:', error)
-        }
-        return addedAsset
-      }
-      const persistedAsset = await appendAssetToProjectFile(targetProjectHandle, assetRecord, folderPathSegments)
-      const projectLabel = job?.originProject?.name || job?.originProject?.path || 'origin project'
-      addComfyLog('ok', `Imported ${assetRecord.name || assetRecord.type || 'asset'} into ${projectLabel}`)
-      return persistedAsset
-    }
-
-    if (result.type === 'video' || result.type === 'videos') {
-      const videoItems = (result.type === 'videos' ? result.items : [result]).filter(Boolean)
-      const freshVideoItems = videoItems.filter((item) => {
-        if (markImportedSignature('video', item.filename, item.subfolder, item.outputType)) {
-          addComfyLog('status', `Skipped duplicate video import: ${item.filename}`)
-          return false
-        }
-        return true
-      })
-      if (freshVideoItems.length === 0) {
-        return { didImportAny: false, importedAssets }
-      }
-      const shortFilmVideoName = shortFilmMeta?.kind === 'shot-video'
-        ? `VID ${String((Number(shortFilmMeta.shotIndex) || 0) + 1).padStart(2, '0')} - ${shortFilmMeta.shotTitle || 'Shot'}`
-        : ''
-      const generatedVideoFolderPath = generatedFolderPath('video')
-      const generatedVideoFolderId = getGeneratedFolderId('video', generatedVideoFolderPath)
-      for (let videoIndex = 0; videoIndex < freshVideoItems.length; videoIndex += 1) {
-        const item = freshVideoItems[videoIndex]
-        const videoAssetName = `${shortFilmVideoName || resolvedName}${freshVideoItems.length > 1 ? ` (${videoIndex + 1})` : ''}`
-        try {
-          const videoFile = await comfyui.downloadVideo(item.filename, item.subfolder, item.outputType)
-          const assetInfo = await importAsset(targetProjectHandle, videoFile, 'video')
-          const blobUrl = importsIntoActiveProject ? URL.createObjectURL(videoFile) : null
-          const newAsset = await saveImportedAssetRecord({
-            ...assetInfo,
-            name: videoAssetName,
-            type: 'video',
-            url: blobUrl,
-            prompt: jobPrompt,
-            isImported: true,
-            yolo: directorMeta || undefined,
-            shortFilm: shortFilmMeta || undefined,
-            folderId: generatedVideoFolderId,
-            settings: {
-              duration: jobDuration,
-              fps: jobFps,
-              resolution: jobResolution ? `${jobResolution.width}x${jobResolution.height}` : undefined,
-              seed: jobSeed,
-              inputAssetId: job?.inputAssetId || undefined,
-              keyframeAssetId: job?.inputAssetId || shortFilmMeta?.keyframeAssetId || undefined,
-            }
-          }, generatedVideoFolderPath)
-          if (newAsset) importedAssets.push(newAsset)
-          didImportAny = true
-          if (isElectron() && importsIntoActiveProject && currentProjectHandle && newAsset?.absolutePath) {
-            enqueuePlaybackTranscode(currentProjectHandle, newAsset.id, newAsset.absolutePath).catch(() => {})
-            if (isProxyPlaybackEnabled()) {
-              enqueueProxyTranscode(currentProjectHandle, newAsset.id, newAsset.absolutePath).catch(() => {})
-            }
-          }
-        } catch (err) {
-          console.error('Failed to save video:', err)
-          if (!importsIntoActiveProject) throw err
-          // Fallback: use ComfyUI URL
-          const url = comfyui.getMediaUrl(item.filename, item.subfolder, item.outputType)
-          const fallbackAsset = addAsset({
-            name: videoAssetName,
-            type: 'video',
-            url,
-            prompt: jobPrompt,
-            yolo: directorMeta || undefined,
-            shortFilm: shortFilmMeta || undefined,
-            folderId: generatedVideoFolderId,
-            settings: {
-              duration: jobDuration,
-              fps: jobFps,
-              seed: jobSeed,
-              inputAssetId: job?.inputAssetId || undefined,
-              keyframeAssetId: job?.inputAssetId || shortFilmMeta?.keyframeAssetId || undefined,
-            }
-          })
-          if (fallbackAsset) importedAssets.push(fallbackAsset)
-          didImportAny = true
-        }
-      }
-    } else if (result.type === 'images') {
-      let generatedImageFolderId = null
-      const generatedImageFolderPath = generatedFolderPath('image')
-      const rawImageItems = Array.isArray(result.items) ? result.items : []
-      const uniqueImageMap = new Map()
-      for (const item of rawImageItems) {
-        if (!item?.filename) continue
-        const filenameOnly = String(item.filename).split(/[\\/]/).pop() || String(item.filename)
-        const dedupeKey = filenameOnly.toLowerCase()
-        const existing = uniqueImageMap.get(dedupeKey)
-        if (!existing) {
-          uniqueImageMap.set(dedupeKey, item)
-          continue
-        }
-        const existingIsOutput = String(existing.outputType || '').toLowerCase() === 'output'
-        const nextIsOutput = String(item.outputType || '').toLowerCase() === 'output'
-        if (!existingIsOutput && nextIsOutput) uniqueImageMap.set(dedupeKey, item)
-      }
-      let imageItems = Array.from(uniqueImageMap.values())
-      if (job?.workflowId === 'multi-angles' || job?.workflowId === 'multi-angles-scene') {
-        imageItems = imageItems.slice(0, 8)
-      }
-      const shortFilmKeyframeName = shortFilmMeta?.kind === 'shot-keyframe'
-        ? `KF ${String((Number(shortFilmMeta.shotIndex) || 0) + 1).padStart(2, '0')} - ${shortFilmMeta.shotTitle || 'Shot'}`
-        : ''
-      const peopleWizardAssetPrefix = String(job?.peopleWizard?.assetPrefix || '').trim()
-      for (let imageIndex = 0; imageIndex < imageItems.length; imageIndex += 1) {
-        const img = imageItems[imageIndex]
-        if (markImportedSignature('image', img.filename, img.subfolder, img.outputType)) continue
-        if (!generatedImageFolderId) {
-          generatedImageFolderId = getGeneratedFolderId('image', generatedImageFolderPath)
-        }
-        try {
-          const imageFile = await comfyui.downloadImage(img.filename, img.subfolder, img.outputType)
-          const assetInfo = await importAsset(targetProjectHandle, imageFile, 'images')
-          const blobUrl = importsIntoActiveProject ? URL.createObjectURL(imageFile) : null
-          const wizardImageName = peopleWizardAssetPrefix ? buildPeopleWizardAssetName(peopleWizardAssetPrefix, 'image', resolvedName) : ''
-          const baseImageName = wizardImageName || shortFilmKeyframeName || resolvedName
-          const imageName = imageItems.length > 1 ? `${baseImageName}_I${imageIndex + 1}` : baseImageName
-          const newAsset = await saveImportedAssetRecord({
-            ...assetInfo,
-            name: imageName,
-            type: 'image',
-            url: blobUrl,
-            prompt: jobPrompt,
-            isImported: true,
-            yolo: directorMeta || undefined,
-            shortFilm: shortFilmMeta || undefined,
-            peopleWizard: job?.peopleWizard || undefined,
-            folderId: generatedImageFolderId,
-          }, generatedImageFolderPath)
-          if (newAsset) importedAssets.push(newAsset)
-          didImportAny = true
-        } catch (err) {
-          console.warn('Failed to save image:', err)
-          if (!importsIntoActiveProject) throw err
-          const url = comfyui.getMediaUrl(img.filename, img.subfolder, img.outputType)
-          const wizardImageName = peopleWizardAssetPrefix ? buildPeopleWizardAssetName(peopleWizardAssetPrefix, 'image', resolvedName) : ''
-          const baseImageName = wizardImageName || shortFilmKeyframeName || resolvedName
-          const imageName = imageItems.length > 1 ? `${baseImageName}_I${imageIndex + 1}` : baseImageName
-          const fallbackAsset = addAsset({
-            name: imageName,
-            type: 'image',
-            url,
-            prompt: jobPrompt,
-            yolo: directorMeta || undefined,
-            shortFilm: shortFilmMeta || undefined,
-            peopleWizard: job?.peopleWizard || undefined,
-            folderId: generatedImageFolderId,
-          })
-          if (fallbackAsset) importedAssets.push(fallbackAsset)
-          didImportAny = true
-        }
-      }
-    } else if (result.type === 'audio') {
-      // Voice audition clip: cache the bytes globally (localStorage) keyed by
-      // voice name and skip the normal project-asset save, so previews persist
-      // across projects without cluttering any one project.
-      if (directorMeta?.stage === 'voice-preview') {
-        const voiceName = directorMeta?.voicePreviewVoice || job?.elevenLabsTts?.voice || ''
-        try {
-          const url = comfyui.getMediaUrl(result.filename, result.subfolder, result.outputType)
-          const resp = await fetch(url)
-          const blob = await resp.blob()
-          const dataUrl = await blobToDataUrl(blob)
-          if (voiceName && dataUrl) {
-            setVoicePreviews((prev) => {
-              const next = { ...prev, [voiceName]: dataUrl }
-              try { localStorage.setItem(VOICE_PREVIEW_STORAGE_KEY, JSON.stringify(next)) } catch (_) { /* ignore quota */ }
-              return next
-            })
-          }
-          return { didImportAny: true, importedAssets: [] }
-        } catch (err) {
-          throw new Error(`Failed to cache voice preview: ${err?.message || err}`)
-        }
-      }
-      if (markImportedSignature('audio', result.filename, result.subfolder, result.outputType)) {
-        addComfyLog('status', `Skipped duplicate audio import: ${result.filename}`)
-        return { didImportAny: false, importedAssets }
-      }
-      const generatedAudioFolderPath = generatedFolderPath('audio')
-      const generatedAudioFolderId = getGeneratedFolderId('audio', generatedAudioFolderPath)
-      const shortFilmVoiceName = shortFilmMeta?.kind === 'dialogue-voice'
-        ? `VO ${String((Number(shortFilmMeta.lineIndex) || 0) + 1).padStart(2, '0')} - ${shortFilmMeta.speaker || 'Character'}`
-        : ''
-      try {
-        const url = comfyui.getMediaUrl(result.filename, result.subfolder, result.outputType)
-        const resp = await fetch(url)
-        const blob = await resp.blob()
-        const file = new File([blob], result.filename, { type: 'audio/mpeg' })
-        const assetInfo = await importAsset(targetProjectHandle, file, 'audio')
-        const blobUrl = importsIntoActiveProject ? URL.createObjectURL(file) : null
-        const newAsset = await saveImportedAssetRecord({
-          ...assetInfo,
-          name: shortFilmVoiceName || (directorMeta ? resolvedName : autoName),
-          type: 'audio',
-          url: blobUrl,
-          prompt: jobPrompt || jobTags,
-          isImported: true,
-          yolo: directorMeta || undefined,
-          shortFilm: shortFilmMeta || undefined,
-          folderId: generatedAudioFolderId,
-          settings: { duration: job?.musicDuration, bpm: job?.bpm, keyscale: job?.keyscale, musicTags: jobTags || undefined, voice: shortFilmMeta?.voicePreset || job?.elevenLabsTts?.voice }
-        }, generatedAudioFolderPath)
-        if (newAsset) importedAssets.push(newAsset)
-        didImportAny = true
-      } catch (err) {
-        console.warn('Failed to save audio:', err)
-        if (!importsIntoActiveProject) throw err
-        const url = comfyui.getMediaUrl(result.filename, result.subfolder, result.outputType)
-        const fallbackAsset = addAsset({
-          name: shortFilmVoiceName || (directorMeta ? resolvedName : autoName),
-          type: 'audio',
-          url,
-          prompt: jobPrompt || jobTags,
-          yolo: directorMeta || undefined,
-          shortFilm: shortFilmMeta || undefined,
-          folderId: generatedAudioFolderId,
-          settings: { duration: job?.musicDuration, bpm: job?.bpm, musicTags: jobTags || undefined },
-        })
-        if (fallbackAsset) importedAssets.push(fallbackAsset)
-        didImportAny = true
-      }
-    }
-    return { didImportAny, importedAssets }
-  }
 
   const rememberLatestWorkflowPreview = useCallback((job, importedAssets = []) => {
     const previewAssets = importedAssets.filter((asset) => (
@@ -13990,904 +10654,28 @@ function GenerateWorkspace({ onOpenWorkflowSetup = null }) {
     }
   }, [addAsset, addComfyLog, assets, buildPeopleWizardAssetName, currentProjectHandle, inferPeopleWizardAssetPrefix, saveProject, updateJob])
 
-  const runJob = useCallback(async (job) => {
-    updateJob(job.id, { status: 'uploading', progress: 5, error: null })
-    let importedAssets = []
-
-    try {
-      let uploadedFilename = null
-      let uploadedVideoFilename = null
-      let referenceFilenames = []
-      let assetFieldFilenames = {}
-      const outputToken = String(job.id || Date.now()).replace(/[^a-zA-Z0-9_-]/g, '_')
-      const originProjectHandle = job?.originProject?.handle || currentProjectHandle
-      const findJobAsset = (assetId, snapshotKey) => {
-        if (!assetId) return null
-        const liveAsset = assets.find((asset) => asset.id === assetId)
-        if (liveAsset) return liveAsset
-        if (snapshotKey && job?.sourceAssets?.[snapshotKey]?.id === assetId) {
-          return job.sourceAssets[snapshotKey]
-        }
-        if (snapshotKey && job?.sourceAssets?.assetFields?.[snapshotKey]?.id === assetId) {
-          return job.sourceAssets.assetFields[snapshotKey]
-        }
-        return null
-      }
-      const getJobAssetUrl = async (asset) => {
-        if (!asset) return null
-        if (asset.path && originProjectHandle) {
-          try {
-            return await getProjectFileUrl(originProjectHandle, asset.path)
-          } catch (_) {
-            // Fall back to the session URL below if the project file URL cannot be resolved.
-          }
-        }
-        return asset.url || null
-      }
-      const getJobAssetPath = async (asset) => {
-        if (!asset) return null
-        if (asset.absolutePath) return asset.absolutePath
-        if (asset.path && typeof originProjectHandle === 'string' && window.electronAPI?.pathJoin) {
-          try {
-            return await window.electronAPI.pathJoin(originProjectHandle, asset.path)
-          } catch (_) {
-            return null
-          }
-        }
-        return null
-      }
-      const getUploadExtension = (asset, blob, fallbackName) => {
-        const candidates = [fallbackName, asset?.path, asset?.name].filter(Boolean)
-        for (const candidate of candidates) {
-          const match = String(candidate).match(/\.([a-zA-Z0-9]{1,8})(?:[?#].*)?$/)
-          if (match) return `.${match[1].toLowerCase()}`
-        }
-        const mimeType = blob?.type || asset?.mimeType || ''
-        if (mimeType.includes('jpeg')) return '.jpg'
-        if (mimeType.includes('png')) return '.png'
-        if (mimeType.includes('webp')) return '.webp'
-        if (mimeType.includes('gif')) return '.gif'
-        if (mimeType.includes('mp4')) return '.mp4'
-        if (mimeType.includes('mpeg')) return '.mp3'
-        if (mimeType.includes('wav')) return '.wav'
-        return ''
-      }
-      const getSafeUploadName = (asset, blob, fallbackName) => {
-        const fallback = fallbackName || `asset_${Date.now()}`
-        const extension = getUploadExtension(asset, blob, fallback)
-        const rawBase = String(asset?.name || fallback)
-          .replace(/\.[a-zA-Z0-9]{1,8}$/, '')
-          .replace(/[<>:"/\\|?*\x00-\x1F]/g, '_')
-          .replace(/\s+/g, '_')
-          .replace(/_+/g, '_')
-          .replace(/^_+|_+$/g, '')
-        const base = rawBase || String(fallback).replace(/\.[a-zA-Z0-9]{1,8}$/, '') || 'asset'
-        return `${base.slice(0, 80)}${extension}`
-      }
-      const createFileFromJobAsset = async (asset, fallbackName) => {
-        const assetUrl = await getJobAssetUrl(asset)
-        if (!assetUrl) return null
-        const resp = await fetch(assetUrl)
-        if (!resp.ok) throw new Error(`Could not read asset ${asset.name || fallbackName}`)
-        const blob = await resp.blob()
-        return new File([blob], getSafeUploadName(asset, blob, fallbackName), {
-          type: blob.type || asset.mimeType || 'application/octet-stream',
-        })
-      }
-      const createFileFromPath = async (filePath, fallbackName, mimeType = 'application/octet-stream') => {
-        if (!filePath || !window.electronAPI?.readFileAsBuffer) return null
-        const result = await window.electronAPI.readFileAsBuffer(filePath)
-        if (!result?.success || !result.data) {
-          throw new Error(result?.error || `Could not read file ${fallbackName || filePath}`)
-        }
-        let filename = fallbackName || 'asset'
-        if (!fallbackName && window.electronAPI?.pathBasename) {
-          try {
-            filename = await window.electronAPI.pathBasename(filePath)
-          } catch (_) {
-            filename = 'asset'
-          }
-        }
-        return new File([result.data], filename, { type: mimeType })
-      }
-      const importedJobEntry = job.importedTemplate
-        ? job.importedTemplate
-        : isImportedWorkflowId(job.workflowId)
-          ? getImportedWorkflowEntry(job.workflowId)
-          : null
-      const outputPrefix = importedJobEntry ? (
-        `${importedJobEntry.manifest?.outputType === 'image'
-          ? 'image'
-          : importedJobEntry.manifest?.outputType === 'audio'
-            ? 'audio'
-          : 'video'}/velorn_${outputToken}`
-      ) : (
-        isSingleVideoWorkflowId(job.workflowId) ||
-        job.workflowId === 'ltx23-t2v' ||
-        job.workflowId === 'wan22-t2v' ||
-        job.workflowId === 'seedance2-t2v' ||
-        job.workflowId === 'seedance2-flf2v' ||
-        job.workflowId === 'seedance2-r2v' ||
-        job.workflowId === TOPAZ_VIDEO_UPSCALE_WORKFLOW_ID
-          ? `video/director_${outputToken}`
-          : (
-            job.workflowId === 'image-edit' ||
-            job.workflowId === 'longcat-image-edit' ||
-            job.workflowId === 'image-edit-model-product' ||
-            job.workflowId === 'seedream-5-lite-image-edit' ||
-            job.workflowId === 'z-image-turbo' ||
-            job.workflowId === 'longcat-text-to-image' ||
-            job.workflowId === 'ernie-image-turbo' ||
-            job.workflowId === 'flux2-text-to-image' ||
-            job.workflowId === 'nano-banana-2' ||
-            job.workflowId === 'gpt-image-2-t2i' ||
-            job.workflowId === 'gpt-image-2-edit' ||
-            job.workflowId === GPT_IMAGE_2_UGC_KEYFRAME_WORKFLOW_ID ||
-            job.workflowId === 'grok-text-to-image' ||
-            job.workflowId === 'nano-banana-pro' ||
-            job.workflowId === CUSTOM_GENERATE_IMAGE_WORKFLOW_ID ||
-            job.workflowId === CUSTOM_AD_KEYFRAME_WORKFLOW_ID ||
-            job.workflowId === CUSTOM_MUSIC_KEYFRAME_WORKFLOW_ID
-          )
-            ? `image/velorn_${outputToken}`
-            : (
-              job.workflowId === 'sonilo-v2m' || job.workflowId === ELEVENLABS_TTS_WORKFLOW_ID
-              ? `audio/velorn_${outputToken}`
-                : ''
-            )
-      )
-      const peopleWizardPrefix = slugifyNameToken(job?.peopleWizard?.assetPrefix || '', { fallback: '', maxLength: 48 })
-    const peopleWizardImagePrefix = peopleWizardPrefix ? `image/${peopleWizardPrefix}_${outputToken}` : ''
-      const maybeFinalizePeopleWizardJob = async (jobRecord, currentImportedAssets) => {
-        if (!jobRecord?.peopleWizard?.autoCreateAngleSheet) return currentImportedAssets
-        if (!['multi-angles', 'multi-angles-scene'].includes(String(jobRecord.workflowId || '').trim())) return currentImportedAssets
-        const resultAssetIds = (currentImportedAssets || []).map((asset) => asset?.id).filter(Boolean)
-        if (resultAssetIds.length === 0) return currentImportedAssets
-        const sheetAsset = await handleCreateAngleSheetForJob({
-          ...jobRecord,
-          resultAssetIds,
-          resultAssets: currentImportedAssets,
-        })
-        if (!sheetAsset) return currentImportedAssets
-        updateJob(jobRecord.id, { resultAssetIds: [sheetAsset.id] })
-        return [sheetAsset]
-      }
-
-      if (job.promptId) {
-        markPromptHandledByApp(job.promptId)
-        updateJob(job.id, {
-          status: 'running',
-          progress: Math.max(Number(job.progress) || 0, 45),
-          error: null,
-        })
-        addComfyLog('status', `Reconnected to prompt ${String(job.promptId).slice(0, 8)}…`)
-        const result = await pollForResult(job.promptId, job.workflowId, (p) => {
-          updateJob(job.id, (prev) => ({
-            ...prev,
-            progress: Math.max(prev.progress || 0, p)
-          }))
-        }, outputPrefix)
-
-        if (result) {
-          if (result.type === 'text') {
-            updateJob(job.id, {
-              status: 'done',
-              progress: 100,
-              textOutput: result.text,
-            })
-          } else {
-            updateJob(job.id, { status: 'saving', progress: 95 })
-            const saveResult = await saveGenerationResult(result, job.workflowId, job)
-            importedAssets = saveResult?.importedAssets || []
-            if (!saveResult?.didImportAny) {
-              throw new Error('Generation returned a stale/duplicate output; job was not imported. Queue paused for safety.')
-            }
-            importedAssets = await maybeFinalizePeopleWizardJob(job, importedAssets)
-            rememberLatestWorkflowPreview(job, importedAssets)
-            updateJob(job.id, {
-              status: 'done',
-              progress: 100,
-              restoredFromLedger: false,
-              resultAssetIds: importedAssets.map((asset) => asset?.id).filter(Boolean),
-            })
-          }
-        } else {
-          const msg = 'Generation finished but the output could not be detected'
-          addComfyLog('error', msg)
-          updateJob(job.id, {
-            status: 'error',
-            error: msg,
-            progress: 0,
-            restoredFromLedger: false,
-          })
-        }
-        return
-      }
-
-      // Upload input media if needed
-      if (job.needsImage) {
-        let fileToUpload = null
-        if (job.inputFromTimelineFrame) {
-          const frame = useFrameForAIStore.getState().frame
-          fileToUpload = frame?.file
-          if (!fileToUpload) throw new Error('Timeline frame not available')
-        } else {
-          const inputAsset = findJobAsset(job.inputAssetId, 'input')
-          if (!inputAsset) {
-            throw new Error('Input asset not found')
-          }
-          if (job.inputAssetType === 'video') {
-            if (inputAsset.type !== 'video') throw new Error('Selected input must be a video')
-            fileToUpload = await createFileFromJobAsset(inputAsset, `input_video_${Date.now()}.mp4`)
-          } else if (inputAsset.type === 'video') {
-            const inputUrl = await getJobAssetUrl(inputAsset)
-            if (!inputUrl) throw new Error('Input video is not accessible')
-            fileToUpload = await extractFrameAsFile(inputUrl, job.frameTime || 0, `frame_${Date.now()}.png`)
-          } else if (inputAsset.type === 'image') {
-            fileToUpload = await createFileFromJobAsset(inputAsset, `input_${Date.now()}.png`)
-          }
-          if (!fileToUpload) throw new Error('Unsupported input asset')
-        }
-
-        const uploadResult = await comfyui.uploadFile(fileToUpload)
-        if (job.inputAssetType === 'video') {
-          uploadedVideoFilename = uploadResult?.name || fileToUpload.name
-        } else {
-          uploadedFilename = uploadResult?.name || fileToUpload.name
-        }
-      }
-
-      // Music-video-shot workflow needs the song audio uploaded once per job.
-      // It lives on the job as musicAudioAssetId; we grab the asset, fetch it,
-      // upload it to Comfy's input folder, and keep the returned filename so
-      // the modifier can reference it on the LoadAudio node.
-      let uploadedAudioFilename = null
-      const audioUploadAssetId = job.workflowId === MUSIC_VIDEO_SHOT_WORKFLOW_ID || job.workflowId === CUSTOM_MUSIC_VIDEO_WORKFLOW_ID
-        ? job.musicAudioAssetId
-        : (job.workflowId === 'ltx23-ia2v' || job.workflowId === 'ltx23-id-lora' || job.workflowId === SHORT_FILM_DIALOGUE_VIDEO_WORKFLOW_ID ? job.audioAssetId : null)
-      if (audioUploadAssetId) {
-        const audioAsset = findJobAsset(audioUploadAssetId, 'audio')
-        if (!audioAsset) {
-          throw new Error(job.workflowId === MUSIC_VIDEO_SHOT_WORKFLOW_ID || job.workflowId === CUSTOM_MUSIC_VIDEO_WORKFLOW_ID
-            ? 'Audio asset not found — re-select the song/voiceover in Director setup and rebuild the plan.'
-            : 'Audio asset not found — re-select conditioning audio and queue again.')
-        }
-        const shouldTrimMusicAudio = job.workflowId === CUSTOM_MUSIC_VIDEO_WORKFLOW_ID
-        let cleanupPath = null
-        try {
-          let file = null
-          if (shouldTrimMusicAudio) {
-            if (!isElectron() || !window.electronAPI?.trimAudioSegment) {
-              throw new Error('Shot audio trimming requires the Electron app.')
-            }
-            const sourcePath = await getJobAssetPath(audioAsset)
-            if (!sourcePath) {
-              throw new Error('Could not find the local song audio file to trim.')
-            }
-            const shotStart = Math.max(0, Number(job?.musicShot?.audioStart) || 0)
-            const shotDuration = Math.max(0.25, Number(job.duration || job?.musicShot?.length || 0) || 0)
-            const trimResult = await window.electronAPI.trimAudioSegment({
-              inputPath: sourcePath,
-              startSeconds: shotStart,
-              durationSeconds: shotDuration,
-              outputName: `custom_music_${outputToken}_audio.wav`,
-              timeoutMs: 90000,
-            })
-            if (!trimResult?.success || !trimResult.outputPath) {
-              throw new Error(trimResult?.error || 'Could not trim shot audio.')
-            }
-            cleanupPath = trimResult.outputPath
-            file = await createFileFromPath(trimResult.outputPath, `custom_music_${outputToken}_audio.wav`, 'audio/wav')
-          } else {
-            file = await createFileFromJobAsset(audioAsset, `audio_${Date.now()}.mp3`)
-          }
-          if (!file) throw new Error('Audio asset is not accessible')
-          const uploadResult = await comfyui.uploadFile(file)
-          uploadedAudioFilename = uploadResult?.name || file.name
-        } catch (audioError) {
-          throw new Error(`Failed to upload audio: ${audioError?.message || audioError}`)
-        } finally {
-          if (cleanupPath && window.electronAPI?.deleteFile) {
-            window.electronAPI.deleteFile(cleanupPath).catch(() => {})
-          }
-        }
-      }
-
-      if (job.assetFieldIds && typeof job.assetFieldIds === 'object') {
-        for (const [fieldId, assetId] of Object.entries(job.assetFieldIds)) {
-          const asset = findJobAsset(assetId, fieldId)
-          if (!asset) throw new Error(`Asset not found for ${fieldId}`)
-          try {
-            const fallbackName = `${fieldId}_${Date.now()}${asset.type === 'video' ? '.mp4' : asset.type === 'audio' ? '.mp3' : '.png'}`
-            const file = await createFileFromJobAsset(asset, fallbackName)
-            if (!file) throw new Error('Asset is not accessible')
-            const uploadResult = await comfyui.uploadFile(file)
-            assetFieldFilenames[fieldId] = uploadResult?.name || file.name
-          } catch (assetError) {
-            throw new Error(`Failed to upload ${fieldId}: ${assetError?.message || assetError}`)
-          }
-        }
-      }
-
-      // Upload optional reference images for workflows that support them
-      const supportsReferenceImages = (
-        job.workflowId === 'image-edit' ||
-        job.workflowId === 'image-edit-model-product' ||
-        job.workflowId === 'seedream-5-lite-image-edit' ||
-        job.workflowId === 'nano-banana-2' ||
-        job.workflowId === 'nano-banana-pro' ||
-        job.workflowId === CUSTOM_MUSIC_KEYFRAME_WORKFLOW_ID
-      )
-      if (supportsReferenceImages && (job.referenceAssetId1 || job.referenceAssetId2)) {
-        for (const [index, refId] of [job.referenceAssetId1, job.referenceAssetId2].entries()) {
-          if (!refId) {
-            referenceFilenames.push(null)
-            continue
-          }
-          const refAsset = findJobAsset(refId, index === 0 ? 'reference1' : 'reference2')
-          if (!refAsset || refAsset.type !== 'image') {
-            referenceFilenames.push(null)
-            continue
-          }
-          try {
-            const file = await createFileFromJobAsset(refAsset, `ref_${Date.now()}.png`)
-            if (!file) {
-              referenceFilenames.push(null)
-              continue
-            }
-            const uploadResult = await comfyui.uploadFile(file)
-            referenceFilenames.push(uploadResult?.name || file.name)
-          } catch (_) {
-            referenceFilenames.push(null)
-          }
-        }
-      }
-
-      // Load workflow JSON
-      updateJob(job.id, { status: 'configuring', progress: 20 })
-      let workflowJson = null
-      if (
-        job.workflowId === CUSTOM_MUSIC_KEYFRAME_WORKFLOW_ID
-        || job.workflowId === CUSTOM_AD_KEYFRAME_WORKFLOW_ID
-        || job.workflowId === CUSTOM_MUSIC_VIDEO_WORKFLOW_ID
-        || job.workflowId === CUSTOM_GENERATE_IMAGE_WORKFLOW_ID
-        || job.workflowId === CUSTOM_GENERATE_VIDEO_WORKFLOW_ID
-      ) {
-        try {
-          workflowJson = JSON.parse(String(job?.customWorkflow?.jsonText || ''))
-        } catch (error) {
-          throw new Error(`Custom workflow JSON is invalid: ${error?.message || error}`)
-        }
-      } else if (job.customLibraryWorkflowJson) {
-        try {
-          workflowJson = JSON.parse(job.customLibraryWorkflowJson)
-        } catch (error) {
-          throw new Error(`Custom library workflow JSON is invalid: ${error?.message || error}`)
-        }
-      } else if (isImportedWorkflowId(job.workflowId)) {
-        const importedEntry = getImportedWorkflowEntry(job.workflowId)
-        const read = importedEntry?.workflowPath && window.electronAPI?.readFile
-          ? await window.electronAPI.readFile(importedEntry.workflowPath, { encoding: 'utf8' })
-          : null
-        if (!read?.success || !read.data) {
-          throw new Error(read?.error || 'Could not read the imported workflow file. Try re-importing the template.')
-        }
-        try {
-          workflowJson = JSON.parse(read.data)
-        } catch (error) {
-          throw new Error(`Imported workflow file is corrupt: ${error?.message || error}. Re-import the template.`)
-        }
-      } else {
-        const workflowPath = BUILTIN_WORKFLOW_PATHS[job.workflowId]
-        if (!workflowPath) throw new Error('Unknown workflow: ' + job.workflowId)
-
-        const resp = await fetch(workflowPath)
-        if (!resp.ok) throw new Error(`Failed to load workflow file: ${workflowPath} (${resp.status})`)
-        const workflowText = await resp.text()
-        try {
-          workflowJson = JSON.parse(workflowText)
-        } catch {
-          const snippet = workflowText.trim().slice(0, 120)
-          throw new Error(
-            `Workflow file is not valid JSON: ${workflowPath}. Response starts with: ${snippet || '(empty response)'}`
-          )
-        }
-      }
-
-      // Modify workflow based on type
-      updateJob(job.id, { status: 'configuring', progress: 30 })
-      const {
-        modifyWAN22Workflow,
-        modifyLTX23I2VWorkflow,
-        modifyLTX23IA2VWorkflow,
-        modifyLTX23IdLoraWorkflow,
-        modifyMultipleAnglesWorkflow,
-        modifyQwenImageEdit2509Workflow,
-        modifyCustomKeyframeWorkflow,
-        modifyCustomVideoWorkflow,
-        modifyZImageTurboWorkflow,
-        modifyNanoBanana2Workflow,
-        modifyOpenAIGPTImage2Workflow,
-        modifySeedance2Workflow,
-        modifySoniloVideoToMusicWorkflow,
-        modifyGrokTextToImageWorkflow,
-        modifySeedream5LiteImageEditWorkflow,
-        modifyGrokVideoI2VWorkflow,
-        modifyViduQ2I2VWorkflow,
-        modifyKlingO3I2VWorkflow,
-        modifyMusicWorkflow,
-        modifyMusicVideoShotWorkflow,
-        modifyElevenLabsTextToSpeechWorkflow,
-        modifyLocalApiWorkflow,
-        modifyFrameInterpolationWorkflow,
-        modifyTopazVideoUpscaleWorkflow,
-        modifyGeminiPromptWorkflow,
-      } = await import('../services/comfyui')
-
-      let modifiedWorkflow = null
-      switch (job.workflowId) {
-        case 'wan22-i2v':
-          modifiedWorkflow = modifyWAN22Workflow(workflowJson, {
-            prompt: job.prompt,
-            negativePrompt: job.negativePrompt,
-            inputImage: uploadedFilename,
-            width: job.resolution?.width,
-            height: job.resolution?.height,
-            frames: Math.round(job.duration * job.fps) + 1,
-            fps: job.fps,
-            seed: job.seed,
-            filenamePrefix: outputPrefix || 'video/Velorn_wan',
-            qualityPreset: job.wanQualityPreset || 'balanced',
-          })
-          break
-        case 'ltx23-i2v':
-          // Log the exact positive prompt we hand to LTX (node 320:319) so it can
-          // be inspected in the ComfyUI log panel. If prompt_enhance is ON, the
-          // gemma-rewritten version is computed inside ComfyUI — see its PreviewAny node.
-          addComfyLog('status', `LTX 2.3 prompt sent →\n${String(job.prompt || '').slice(0, 4000)}`)
-          modifiedWorkflow = modifyLTX23I2VWorkflow(workflowJson, {
-            prompt: job.prompt,
-            negativePrompt: job.negativePrompt,
-            inputImage: uploadedFilename,
-            width: job.resolution?.width,
-            height: job.resolution?.height,
-            frames: Math.round(job.duration * job.fps) + 1,
-            fps: job.fps,
-            seed: job.seed,
-            filenamePrefix: outputPrefix || 'video/ltx23_i2v',
-          })
-          break
-        case 'ltx23-ia2v':
-        case SHORT_FILM_DIALOGUE_VIDEO_WORKFLOW_ID:
-          modifiedWorkflow = modifyLTX23IA2VWorkflow(workflowJson, {
-            prompt: job.prompt,
-            negativePrompt: job.negativePrompt,
-            inputImage: uploadedFilename,
-            inputAudio: uploadedAudioFilename,
-            width: job.resolution?.width,
-            height: job.resolution?.height,
-            duration: job.duration,
-            fps: job.fps,
-            seed: job.seed,
-            filenamePrefix: outputPrefix || (job.workflowId === SHORT_FILM_DIALOGUE_VIDEO_WORKFLOW_ID ? 'video/short_film_dialogue_ltx23' : 'video/ltx23_ia2v'),
-          })
-          break
-        case 'ltx23-id-lora':
-          modifiedWorkflow = modifyLTX23IdLoraWorkflow(workflowJson, {
-            prompt: job.prompt,
-            negativePrompt: job.negativePrompt,
-            inputImage: uploadedFilename,
-            inputAudio: uploadedAudioFilename,
-            width: job.resolution?.width,
-            height: job.resolution?.height,
-            duration: job.duration,
-            fps: job.fps,
-            seed: job.seed,
-            filenamePrefix: outputPrefix || 'video/ltx23_id_lora',
-          })
-          break
-        case 'frame-interpolation':
-          modifiedWorkflow = modifyFrameInterpolationWorkflow(workflowJson, {
-            inputVideo: uploadedVideoFilename,
-            interpolationMultiplier: job.interpolationMultiplier || 4,
-            enableFpsMultiplier: job.enableFpsMultiplier,
-            filenamePrefix: outputPrefix || 'video/frame_interpolation',
-          })
-          break
-        case TOPAZ_VIDEO_UPSCALE_WORKFLOW_ID:
-          modifiedWorkflow = modifyTopazVideoUpscaleWorkflow(workflowJson, {
-            inputVideo: uploadedVideoFilename,
-            filenamePrefix: outputPrefix || 'video/topaz_video_upscale',
-          })
-          break
-        case MUSIC_VIDEO_SHOT_WORKFLOW_ID: {
-          // Music-video shot: a single audio-conditioned LTX 2.3 render.
-          // The audio has already been uploaded above (uploadedAudioFilename)
-          // and the reference still was uploaded via the normal image path
-          // (uploadedFilename).
-          // The USE_VOCALS_ONLY switch flips on when the user selected a
-          // mixed_track and the shot needs vocal alignment — we don't run
-          // the vocal-extract preprocessing step yet (next session), so for
-          // mixed_track we lean on the workflow's built-in vocal-only mode.
-          const audioKind = String(job.musicAudioKind || 'vocal_stem')
-          const shotNeedsVocalAlignment = Boolean(job.musicShot?.shotType
-            && getMusicVideoShotTypeOption(job.musicShot.shotType)?.needsVocalAlignment)
-          const useVocalsOnly = audioKind === 'mixed_track' && shotNeedsVocalAlignment
-          modifiedWorkflow = modifyMusicVideoShotWorkflow(workflowJson, {
-            shot: {
-              ...job.musicShot,
-              seed: job.seed,
-            },
-            inputImage: uploadedFilename,
-            inputAudio: uploadedAudioFilename,
-            useVocalsOnly,
-            width: job.resolution?.width,
-            height: job.resolution?.height,
-            fps: job.fps,
-            negativePrompt: job.negativePrompt,
-            filenamePrefix: outputPrefix || 'video/music_shot',
-          })
-          break
-        }
-        case CUSTOM_MUSIC_VIDEO_WORKFLOW_ID:
-          modifiedWorkflow = modifyCustomVideoWorkflow(workflowJson, {
-            prompt: job.prompt,
-            inputImage: uploadedFilename,
-            inputAudio: uploadedAudioFilename,
-            seed: job.seed,
-            width: job.resolution?.width,
-            height: job.resolution?.height,
-            fps: job.fps,
-            duration: job.duration,
-            filenamePrefix: outputPrefix || 'video/custom_music',
-          })
-          break
-        case CUSTOM_GENERATE_VIDEO_WORKFLOW_ID:
-          modifiedWorkflow = modifyCustomVideoWorkflow(workflowJson, {
-            requireInputImage: false,
-            prompt: job.prompt,
-            inputImage: assetFieldFilenames.customInputImage || uploadedFilename || '',
-            inputAudio: assetFieldFilenames.customAudioAsset || uploadedAudioFilename || '',
-            seed: job.seed,
-            width: job.resolution?.width,
-            height: job.resolution?.height,
-            fps: job.fps,
-            duration: job.duration,
-            filenamePrefix: outputPrefix || 'video/custom_generate',
-          })
-          break
-        case 'kling-o3-i2v':
-          modifiedWorkflow = modifyKlingO3I2VWorkflow(workflowJson, {
-            prompt: job.prompt,
-            inputImage: uploadedFilename,
-            width: job.resolution?.width,
-            height: job.resolution?.height,
-            duration: job.duration,
-            frames: Math.round(job.duration * job.fps) + 1,
-            fps: job.fps,
-            seed: job.seed,
-            generateAudio: false,
-            filenamePrefix: outputPrefix || 'video/kling_o3_i2v',
-          })
-          break
-        case 'grok-video-i2v':
-          modifiedWorkflow = modifyGrokVideoI2VWorkflow(workflowJson, {
-            prompt: job.prompt,
-            inputImage: uploadedFilename,
-            width: job.resolution?.width,
-            height: job.resolution?.height,
-            duration: job.duration,
-            seed: job.seed,
-            filenamePrefix: outputPrefix || 'video/grok_video_i2v',
-          })
-          break
-        case 'vidu-q2-i2v':
-          modifiedWorkflow = modifyViduQ2I2VWorkflow(workflowJson, {
-            prompt: job.prompt,
-            inputImage: uploadedFilename,
-            width: job.resolution?.width,
-            height: job.resolution?.height,
-            duration: job.duration,
-            seed: job.seed,
-            filenamePrefix: outputPrefix || 'video/vidu_q2_i2v',
-          })
-          break
-        case 'seedance2-t2v':
-        case 'seedance2-flf2v':
-        case 'seedance2-r2v': {
-          const seedanceAssetFilenames = { ...assetFieldFilenames }
-          if (job.workflowId === SEEDANCE_UGC_VIDEO_WORKFLOW_ID && uploadedFilename) {
-            seedanceAssetFilenames.referenceImage1 = uploadedFilename
-          }
-          modifiedWorkflow = modifySeedance2Workflow(workflowJson, {
-            prompt: job.prompt,
-            width: job.resolution?.width,
-            height: job.resolution?.height,
-            duration: job.duration,
-            seed: job.seed,
-            assetFilenames: seedanceAssetFilenames,
-            generateAudio: job.generateAudio !== undefined ? Boolean(job.generateAudio) : true,
-            filenamePrefix: outputPrefix || `video/${job.workflowId}`,
-          })
-          break
-        }
-        case 'multi-angles':
-        case 'multi-angles-scene':
-          modifiedWorkflow = modifyMultipleAnglesWorkflow(workflowJson, {
-            inputImage: uploadedFilename,
-            seed: job.seed,
-          })
-          break
-        case 'image-edit':
-        case 'image-edit-model-product':
-          modifiedWorkflow = modifyQwenImageEdit2509Workflow(workflowJson, {
-            prompt: job.prompt,
-            inputImage: uploadedFilename,
-            seed: job.seed,
-            width: job.resolution?.width,
-            height: job.resolution?.height,
-            referenceImages: referenceFilenames,
-            filenamePrefix: outputPrefix || 'image/Velorn_edit',
-          })
-          break
-        case CUSTOM_MUSIC_KEYFRAME_WORKFLOW_ID:
-        case CUSTOM_AD_KEYFRAME_WORKFLOW_ID:
-          modifiedWorkflow = modifyCustomKeyframeWorkflow(workflowJson, {
-            requireInputImage: job.workflowId !== CUSTOM_AD_KEYFRAME_WORKFLOW_ID,
-            prompt: job.prompt,
-            inputImage: uploadedFilename,
-            seed: job.seed,
-            width: job.resolution?.width,
-            height: job.resolution?.height,
-            referenceImages: referenceFilenames,
-            filenamePrefix: outputPrefix || 'image/custom_keyframe',
-          })
-          break
-        case CUSTOM_GENERATE_IMAGE_WORKFLOW_ID:
-          modifiedWorkflow = modifyCustomKeyframeWorkflow(workflowJson, {
-            requireInputImage: false,
-            requirePrompt: false,
-            validateOptionalEndpoints: false,
-            prompt: '',
-            inputImage: assetFieldFilenames.customInputImage || uploadedFilename || '',
-            seed: null,
-            width: null,
-            height: null,
-            filenamePrefix: outputPrefix || 'image/custom_generate',
-          })
-          break
-        case 'z-image-turbo':
-          modifiedWorkflow = modifyZImageTurboWorkflow(workflowJson, {
-            prompt: job.prompt,
-            seed: job.seed,
-            width: job.resolution?.width,
-            height: job.resolution?.height,
-            filenamePrefix: peopleWizardImagePrefix || outputPrefix || 'image/z_image_turbo',
-          })
-          break
-        case 'longcat-text-to-image':
-        case 'ernie-image-turbo':
-        case 'flux2-text-to-image':
-        case 'ltx23-t2v':
-        case 'wan22-t2v':
-          modifiedWorkflow = modifyLocalApiWorkflow(workflowJson, {
-            prompt: job.prompt,
-            negativePrompt: job.negativePrompt,
-            width: job.resolution?.width,
-            height: job.resolution?.height,
-            duration: job.duration,
-            fps: job.fps,
-            seed: job.seed,
-            filenamePrefix: outputPrefix || `${job.category === 'video' ? 'video' : 'image'}/${job.workflowId}`,
-          })
-          break
-        case 'longcat-image-edit':
-          modifiedWorkflow = modifyLocalApiWorkflow(workflowJson, {
-            prompt: job.prompt,
-            negativePrompt: job.negativePrompt,
-            inputImage: uploadedFilename,
-            width: job.resolution?.width,
-            height: job.resolution?.height,
-            seed: job.seed,
-            filenamePrefix: 'image/longcat_image_edit',
-          })
-          break
-        case 'nano-banana-2':
-        case 'nano-banana-pro': { // legacy id support
-          const nanoReferenceImages = [
-            uploadedFilename,
-            assetFieldFilenames.referenceImage1,
-            assetFieldFilenames.referenceImage2,
-          ].map((name) => String(name || '').trim()).filter(Boolean)
-          modifiedWorkflow = modifyNanoBanana2Workflow(workflowJson, {
-            prompt: job.prompt,
-            seed: job.seed,
-            width: job.resolution?.width,
-            height: job.resolution?.height,
-            referenceImages: nanoReferenceImages.length > 0 ? nanoReferenceImages : referenceFilenames,
-            filenamePrefix: peopleWizardImagePrefix || outputPrefix || 'image/nano_banana_2',
-          })
-          break
-        }
-        case 'gpt-image-2-t2i':
-          modifiedWorkflow = modifyOpenAIGPTImage2Workflow(workflowJson, {
-            prompt: job.prompt,
-            seed: job.seed,
-            width: job.resolution?.width,
-            height: job.resolution?.height,
-            filenamePrefix: peopleWizardImagePrefix || outputPrefix || 'image/gpt_image_2',
-          })
-          break
-        case 'gpt-image-2-edit':
-          modifiedWorkflow = modifyOpenAIGPTImage2Workflow(workflowJson, {
-            prompt: job.prompt,
-            inputImage: uploadedFilename,
-            seed: job.seed,
-            width: job.resolution?.width,
-            height: job.resolution?.height,
-            filenamePrefix: peopleWizardImagePrefix || outputPrefix || 'image/gpt_image_2_edit',
-          })
-          break
-        case GPT_IMAGE_2_UGC_KEYFRAME_WORKFLOW_ID:
-          modifiedWorkflow = modifyOpenAIGPTImage2Workflow(workflowJson, {
-            prompt: [
-              'Use the provided reference images as separate UGC anchors. When present, the order is: creator/talent, product, environment.',
-              'Preserve the creator identity and wardrobe, keep the product shape and general label placement believable, and borrow the environment lighting, room, surfaces, and color mood.',
-              'Create one clean vertical social-media keyframe. No text overlays, no subtitles, no extra people, no duplicate products, no warped hands, and no unreadable fake ad text.',
-              job.prompt,
-            ].filter(Boolean).join('\n\n'),
-            referenceImages: [
-              assetFieldFilenames.referenceImage1,
-              assetFieldFilenames.referenceImage2,
-              assetFieldFilenames.referenceImage3,
-            ],
-            seed: job.seed,
-            width: job.resolution?.width,
-            height: job.resolution?.height,
-            quality: 'medium',
-            useCustomSize: true,
-            minimumCustomSize: true,
-            filenamePrefix: outputPrefix || 'image/gpt_image_2_ugc_keyframe',
-          })
-          break
-        case 'grok-text-to-image':
-          modifiedWorkflow = modifyGrokTextToImageWorkflow(workflowJson, {
-            prompt: job.prompt,
-            seed: job.seed,
-            width: job.resolution?.width,
-            height: job.resolution?.height,
-            filenamePrefix: peopleWizardImagePrefix || outputPrefix || 'image/grok_text_to_image',
-          })
-          break
-        case 'seedream-5-lite-image-edit':
-          modifiedWorkflow = modifySeedream5LiteImageEditWorkflow(workflowJson, {
-            prompt: job.prompt,
-            seed: job.seed,
-            inputImage: uploadedFilename,
-            width: job.resolution?.width,
-            height: job.resolution?.height,
-            referenceImages: referenceFilenames,
-            filenamePrefix: peopleWizardImagePrefix || outputPrefix || 'image/seedream_5_lite',
-          })
-          break
-        case 'sonilo-v2m':
-          modifiedWorkflow = modifySoniloVideoToMusicWorkflow(workflowJson, {
-            prompt: job.prompt,
-            inputVideo: uploadedVideoFilename,
-            seed: job.seed,
-            filenamePrefix: outputPrefix || 'audio/sonilo',
-          })
-          break
-        case 'music-gen':
-          modifiedWorkflow = modifyMusicWorkflow(workflowJson, {
-            tags: job.musicTags,
-            lyrics: job.lyrics,
-            duration: job.musicDuration,
-            bpm: job.bpm,
-            seed: job.seed,
-            keyscale: job.keyscale,
-          })
-          break
-        case ELEVENLABS_TTS_WORKFLOW_ID:
-          modifiedWorkflow = modifyElevenLabsTextToSpeechWorkflow(workflowJson, {
-            ...(job.elevenLabsTts || {}),
-            text: job.elevenLabsTts?.text || job.prompt,
-            voice: job.elevenLabsTts?.voice || job.shortFilm?.voicePreset,
-            seed: job.seed,
-            filenamePrefix: outputPrefix || 'audio/short_film_voice',
-          })
-          break
-        case 'google-gemini-flash-lite':
-          modifiedWorkflow = modifyGeminiPromptWorkflow(workflowJson, {
-            prompt: job.prompt,
-            seed: job.seed,
-            systemPrompt: job.systemPrompt,
-          })
-          break
-        default:
-          if (importedJobEntry?.bindings) {
-            modifiedWorkflow = applyImportedWorkflowBindings(workflowJson, importedJobEntry.bindings, {
-              prompt: job.prompt,
-              negativePrompt: job.negativePrompt,
-              seed: job.seed,
-              inputImage: uploadedFilename,
-              inputVideo: uploadedVideoFilename,
-              assetFieldFilenames,
-              templateParameters: job.templateParameters,
-              filenamePrefix: outputPrefix,
-            })
-            break
-          }
-          if (importedJobEntry) {
-            throw new Error('This imported template predates field bindings. Re-import it from the ComfyUI tab.')
-          }
-          throw new Error('Unhandled workflow: ' + job.workflowId)
-      }
-
-      updateJob(job.id, { status: 'queuing', progress: 40 })
-      const promptId = await comfyui.queuePrompt(modifiedWorkflow)
-      if (!promptId) throw new Error('Failed to queue prompt')
-
-      // Claim this prompt ID so the ComfyUI-tab auto-import bridge
-      // doesn't also try to import the same outputs into
-      // `Imported from ComfyUI/` (we're already importing them into
-      // `Generated/` via saveGenerationResult below).
-      markPromptHandledByApp(promptId)
-
-      updateJob(job.id, { status: 'running', progress: 45, promptId })
-
-      // Poll for completion
-      const result = await pollForResult(promptId, job.workflowId, (p) => {
-        updateJob(job.id, (prev) => ({
-          ...prev,
-          progress: Math.max(prev.progress || 0, p)
-        }))
-      }, outputPrefix)
-
-      // Save result to assets
-      if (result) {
-        if (result.type === 'text') {
-          updateJob(job.id, {
-            status: 'done',
-            progress: 100,
-            textOutput: result.text,
-          })
-        } else {
-          updateJob(job.id, { status: 'saving', progress: 95 })
-          const saveResult = await saveGenerationResult(result, job.workflowId, job)
-          importedAssets = saveResult?.importedAssets || []
-          if (!saveResult?.didImportAny) {
-            throw new Error('Generation returned a stale/duplicate output; job was not imported. Queue paused for safety.')
-          }
-          importedAssets = await maybeFinalizePeopleWizardJob(job, importedAssets)
-          rememberLatestWorkflowPreview(job, importedAssets)
-          updateJob(job.id, {
-            status: 'done',
-            progress: 100,
-            resultAssetIds: importedAssets.map((asset) => asset?.id).filter(Boolean),
-          })
-        }
-      } else {
-        const msg = 'Generation finished but the output could not be detected'
-        addComfyLog('error', msg)
-        updateJob(job.id, {
-          status: 'error',
-          error: msg,
-          progress: 0
-        })
-      }
-    } catch (err) {
-      const msg = err?.message || 'Generation failed'
-      addComfyLog('error', msg)
-      updateJob(job.id, {
-        status: 'error',
-        error: msg,
-        progress: 0
-      })
-    } finally {
-      await finalizeStoryboardPdfBatchForJob(job, importedAssets)
-    }
-  }, [assets, currentProjectHandle, updateJob, saveGenerationResult, pollForResult, addComfyLog, finalizeStoryboardPdfBatchForJob, rememberLatestWorkflowPreview])
+  // Job execution lives in services/generationJobRunner. The ctx ref hands the
+  // runner fresh component state on every call without re-creating it.
+  const generationRunnerCtxRef = useRef(null)
+  generationRunnerCtxRef.current = {
+    assets,
+    currentProjectHandle,
+    importedMediaSignaturesRef,
+    generateName,
+    addAsset,
+    saveProject,
+    addComfyLog,
+    setVoicePreviews,
+    updateJob,
+    buildPeopleWizardAssetName,
+    handleCreateAngleSheetForJob,
+    rememberLatestWorkflowPreview,
+    finalizeStoryboardPdfBatchForJob,
+  }
+  const { runJob } = useMemo(
+    () => createGenerationJobRunner(() => generationRunnerCtxRef.current),
+    []
+  )
 
   const processQueue = useCallback(async () => {
     if (processingRef.current) return
@@ -15452,2144 +11240,207 @@ function GenerateWorkspace({ onOpenWorkflowSetup = null }) {
                   <ShortFilmEasyMode
                     assets={assets}
                     generationQueue={generationQueue}
+                    draftStorageScope={generateWorkspaceProjectScope}
                     onQueueVoices={handleQueueShortFilmVoices}
                     onQueueKeyframes={handleQueueShortFilmKeyframes}
                     onQueueVideos={handleQueueShortFilmVideos}
                     onQueueCharacterImage={handleQueueShortFilmCharacterImage}
                     onQueueLocationImage={handleQueueShortFilmLocationImage}
                     onQueueStorySuggest={handleQueueShortFilmStorySuggest}
+                    onQueueScript={handleQueueShortFilmScript}
+                    onAssemble={handleAssembleShortFilmTimeline}
                     setYoloVideoFps={setYoloVideoFps}
                     setResolution={setResolution}
                     setImageResolution={setImageResolution}
+                    customKeyframeWorkflow={shortFilmCustomKeyframeWorkflow}
+                    customKeyframeValidation={shortFilmCustomKeyframeValidation}
+                    customVideoWorkflow={shortFilmCustomVideoWorkflow}
+                    customVideoValidation={shortFilmCustomVideoValidation}
+                    onImportCustomKeyframeWorkflow={handleImportShortFilmCustomKeyframeWorkflow}
+                    onOpenCustomKeyframeWorkflowInComfyUi={handleOpenShortFilmCustomKeyframeWorkflowInComfyUi}
+                    onClearCustomKeyframeWorkflow={handleClearShortFilmCustomKeyframeWorkflow}
+                    onImportCustomVideoWorkflow={handleImportShortFilmCustomVideoWorkflow}
+                    onOpenCustomVideoWorkflowInComfyUi={handleOpenShortFilmCustomVideoWorkflowInComfyUi}
+                    onClearCustomVideoWorkflow={handleClearShortFilmCustomVideoWorkflow}
+                    onUseCustomLibraryWorkflow={handleUseShortFilmLibraryWorkflow}
+                    customWorkflowBridgeStatus={yoloMusicCustomKeyframeBridgeStatus}
+                    customWorkflowBridgeBusy={yoloMusicCustomKeyframeBridgeBusy}
+                    onInstallCustomWorkflowBridge={handleInstallYoloMusicCustomKeyframeBridge}
+                    onCheckCustomWorkflowBridge={handleCheckYoloMusicCustomKeyframeBridge}
                   />
                 ) : (
-                  <>
-                    <div className="rounded-lg border border-sf-dark-700 bg-sf-dark-900/40 p-2">
-                      <div
-                        role="tablist"
-                        aria-label="Director workflow steps"
-                        className="flex items-center gap-1 p-1 rounded-lg bg-sf-dark-800 border border-sf-dark-700"
-                      >
-                        {DIRECTOR_SUBTABS.map((tab) => {
-                          const isActive = directorSubTab === tab.id
-                          const needsPlan = tab.id === 'scene-shot' || tab.id === 'video-pass'
-                          const needsStoryboard = tab.id === 'video-pass' && yoloStoryboardReadyCount === 0
-                          const isDisabled = (needsPlan && !yoloCanEditScenes) || needsStoryboard
-                          const disabledTitle = !yoloCanEditScenes
-                            ? 'Build a plan first to unlock this step'
-                            : 'Create at least one keyframe to unlock Videos'
-                          return (
-                            <button
-                              key={tab.id}
-                              type="button"
-                              role="tab"
-                              aria-selected={isActive}
-                              disabled={isDisabled}
-                              onClick={() => setDirectorSubTab(tab.id)}
-                              title={isDisabled ? disabledTitle : ''}
-                              className={`flex-1 px-3 py-1.5 rounded text-xs transition-colors ${
-                                isDisabled
-                                  ? 'text-sf-text-muted/60 cursor-not-allowed'
-                                  : isActive
-                                    ? 'bg-sf-accent text-white'
-                                    : 'text-sf-text-muted hover:text-sf-text-primary hover:bg-sf-dark-700'
-                              }`}
-                            >
-                              {tab.label}
-                            </button>
-                          )
-                        })}
-                      </div>
-                      <div className="mt-2 rounded-lg border border-sf-accent/40 bg-gradient-to-r from-sf-accent/20 via-sf-dark-800/90 to-sf-dark-900/90 px-3 py-2.5 text-center ring-1 ring-sf-accent/20 shadow-sm">
-                        <div className="text-[10px] uppercase tracking-[0.12em] text-sf-accent/90 font-semibold">
-                          Current Step: {yoloSubTabTitle}
-                        </div>
-                        <div className="mt-1 text-sm md:text-base font-semibold leading-snug text-sf-text-primary">
-                          {yoloSubTabHelperText}
-                        </div>
-                      </div>
-                    </div>
-
-                    {directorSubTab === 'plan-script' && isYoloMusicMode && (
-                      <>
-                        {/*
-                          Music Video brief — lyrics-first. Produces a plan with
-                          {shotType, audioStart, length, shotPrompt, referenceImagePrompt}
-                          that feeds the shared storyboard + video passes.
-                          Gotcha: the LTX 2.3 audio-conditioned workflow cannot be
-                          swapped for cloud (no lip-sync grounding elsewhere) — the
-                          Quality picker in Setup only affects the storyboard/still
-                          pass, not the video pass.
-                        */}
-                        <div>
-                          <label className="text-[10px] text-sf-text-muted uppercase tracking-wider">Audio Type</label>
-                          <div className="mt-1 grid grid-cols-3 gap-1">
-                            {MUSIC_VIDEO_AUDIO_KIND_OPTIONS.map((option) => {
-                              const isSelected = yoloMusicAudioKind === option.id
-                              return (
-                                <button
-                                  key={`audio-kind-${option.id}`}
-                                  type="button"
-                                  onClick={() => setYoloMusicAudioKind(option.id)}
-                                  title={option.description}
-                                  className={`rounded px-2 py-1 text-[10px] transition-colors ${
-                                    isSelected
-                                      ? 'bg-sf-accent text-white'
-                                      : 'border border-sf-dark-600 text-sf-text-muted hover:text-sf-text-primary hover:border-sf-dark-500'
-                                  }`}
-                                >
-                                  {option.label}
-                                </button>
-                              )
-                            })}
-                          </div>
-                          <div className="mt-1 text-[10px] text-sf-text-muted">
-                            {getMusicVideoAudioKindOption(yoloMusicAudioKind)?.description || ''}
-                          </div>
-
-                          <div className="mt-3">
-                            <div className="flex items-center justify-between gap-2">
-                              <label className="text-[10px] text-sf-text-muted uppercase tracking-wider">Song Audio</label>
-                              <button
-                                type="button"
-                                onClick={handleImportYoloMusicAudio}
-                                disabled={yoloMusicAudioImporting || !currentProjectHandle}
-                                title={currentProjectHandle ? 'Import a song audio file into this project.' : 'Open or create a project first.'}
-                                className="inline-flex items-center gap-1.5 rounded border border-sf-accent/40 bg-sf-accent/10 px-2 py-1 text-[10px] font-medium text-sf-accent transition-colors hover:bg-sf-accent/20 disabled:cursor-not-allowed disabled:opacity-50"
-                              >
-                                {yoloMusicAudioImporting ? (
-                                  <Loader2 className="h-3 w-3 animate-spin" />
-                                ) : (
-                                  <Upload className="h-3 w-3" />
-                                )}
-                                {yoloMusicAudioImporting ? 'Importing' : 'Import song'}
-                              </button>
-                            </div>
-                            <select
-                              value={yoloMusicAudioAssetId || ''}
-                              onChange={e => setYoloMusicAudioAssetId(e.target.value || null)}
-                              className="mt-1 w-full bg-sf-dark-800 border border-sf-dark-600 rounded-lg px-3 py-2 text-xs text-sf-text-primary focus:outline-none focus:border-sf-accent"
-                            >
-                              <option value="">Pick an audio asset…</option>
-                              {yoloMusicAudioAssets.map((asset) => (
-                                <option key={asset.id} value={asset.id}>{asset.name}</option>
-                              ))}
-                            </select>
-                            {yoloMusicAudioAssets.length === 0 && (
-                              <div className="mt-1 text-[10px] text-yellow-400">
-                                No song audio in this project yet.
-                              </div>
-                            )}
-                          </div>
-                        </div>
-
-                        <div>
-                          <div className="flex items-center justify-between gap-2">
-                            <label className="text-[10px] text-sf-text-muted uppercase tracking-wider">
-                              Lyrics Timing
-                            </label>
-                            <div className="flex flex-wrap items-center justify-end gap-2">
-                              {yoloMusicParsedLyrics.isTimed && yoloMusicParsedLyrics.lines.length > 0 && (
-                                <span className="text-[10px] text-emerald-400">
-                                  {yoloMusicParsedLyrics.format.toUpperCase()} · {yoloMusicParsedLyrics.lines.length} timed lines
-                                </span>
-                              )}
-                              {yoloMusicAlignProvidedLyrics && yoloMusicProvidedLyricsLines.length > 0 && (
-                                <span className="text-[10px] text-sf-text-muted">Plain lyrics - {yoloMusicProvidedLyricsLines.length} lines</span>
-                              )}
-                              <button
-                                type="button"
-                                onClick={handleYoloMusicTranscribeSrt}
-                                disabled={!yoloMusicAudioAsset || yoloMusicTranscribingSrt}
-                                title={yoloMusicAudioAsset
-                                  ? (yoloMusicAlignProvidedLyrics
-                                    ? 'Align the pasted plain lyrics to the song audio and write the timed SRT output below.'
-                                    : 'Transcribe the song audio into SRT and write it into the output box.')
-                                  : 'Select a song audio asset first.'}
-                                className="inline-flex items-center gap-1.5 rounded border border-cyan-400/40 bg-cyan-400/10 px-2 py-1 text-[10px] font-medium text-cyan-200 transition-colors hover:bg-cyan-400/20 disabled:cursor-not-allowed disabled:opacity-50"
-                              >
-                                {yoloMusicTranscribingSrt ? (
-                                  <Loader2 className="h-3 w-3 animate-spin" />
-                                ) : (
-                                  <Wand2 className="h-3 w-3" />
-                                )}
-                                {yoloMusicAlignProvidedLyrics ? 'Prepare Timing' : 'Transcribe song audio to SRT'}
-                              </button>
-                            </div>
-                          </div>
-                          <div className="mt-2 rounded-lg border border-sf-dark-700 bg-sf-dark-900/60 p-3">
-                            <div className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
-                              <div className="text-[10px] leading-5 text-sf-text-secondary">
-                                <div className="font-semibold text-sf-text-primary">Lyrics source</div>
-                                {yoloMusicAlignProvidedLyrics
-                                  ? 'Paste plain lyrics below. Velorn listens to the selected audio for timing, then writes your lyrics as SRT.'
-                                  : 'Velorn listens to the selected audio and writes timed SRT output.'}
-                              </div>
-                              <div className="inline-flex rounded-lg border border-sf-dark-600 bg-sf-dark-950 p-1">
-                                <button
-                                  type="button"
-                                  aria-pressed={!yoloMusicAlignProvidedLyrics}
-                                  onClick={() => setYoloMusicAlignProvidedLyrics(false)}
-                                  className={`rounded-md px-3 py-1.5 text-xs font-semibold transition-colors ${
-                                    !yoloMusicAlignProvidedLyrics
-                                      ? 'bg-sf-accent text-white'
-                                      : 'text-sf-text-secondary hover:text-sf-text-primary'
-                                  }`}
-                                >
-                                  Transcribe Song
-                                </button>
-                                <button
-                                  type="button"
-                                  aria-pressed={Boolean(yoloMusicAlignProvidedLyrics)}
-                                  onClick={() => setYoloMusicAlignProvidedLyrics(true)}
-                                  className={`rounded-md px-3 py-1.5 text-xs font-semibold transition-colors ${
-                                    yoloMusicAlignProvidedLyrics
-                                      ? 'bg-sf-accent text-white'
-                                      : 'text-sf-text-secondary hover:text-sf-text-primary'
-                                  }`}
-                                >
-                                  Align My Lyrics
-                                </button>
-                              </div>
-                            </div>
-                          </div>
-                          {yoloMusicAlignProvidedLyrics && (
-                            <div className="mt-3 rounded-lg border border-sf-dark-700 bg-sf-dark-900/60 p-3">
-                              <div className="mb-2 text-[10px] text-sf-text-muted">
-                                Plain lyrics - {yoloMusicProvidedLyricsLines.length} lines
-                              </div>
-                              <label className="text-[10px] text-sf-text-muted uppercase tracking-wider">
-                                Plain Lyrics Input
-                              </label>
-                              <textarea
-                                value={yoloMusicProvidedLyrics}
-                                onChange={e => setYoloMusicProvidedLyrics(e.target.value)}
-                                rows={6}
-                                className="mt-1 w-full resize-y rounded-lg border border-sf-dark-600 bg-sf-dark-800 px-3 py-2 text-xs text-sf-text-primary outline-none focus:border-sf-accent"
-                                placeholder={'Paste plain lyrics here, one line per row.\n\n[Rose]\nYou paint your eyelids with correction fluid moons\nChewed up saints on the floor\n\n[Jake]\nSwollen sound inside my head'}
-                              />
-                            </div>
-                          )}
-                          <div className="mt-3">
-                            <label className="text-[10px] text-sf-text-muted uppercase tracking-wider">
-                              SRT Output
-                            </label>
-                            <textarea
-                              value={yoloMusicLyrics}
-                              onChange={e => setYoloMusicLyrics(e.target.value)}
-                              rows={10}
-                              readOnly={!yoloMusicAlignProvidedLyrics}
-                              className={`mt-1 w-full bg-sf-dark-800 border border-sf-dark-600 rounded-lg px-3 py-2 text-xs text-sf-text-primary focus:outline-none focus:border-sf-accent resize-y ${yoloMusicParsedLyrics.isTimed ? 'font-mono' : ''} ${!yoloMusicAlignProvidedLyrics ? 'opacity-90' : ''}`}
-                              placeholder={'Timed lyrics will appear here after transcription or alignment.\n\nThis box is the final SRT output, not the source lyrics input.'}
-                            />
-                          </div>
-                          {yoloMusicParsedLyrics.error && (
-                            <div className="mt-1 text-[10px] text-amber-400">
-                              {yoloMusicParsedLyrics.error}
-                            </div>
-                          )}
-                          {yoloMusicTranscriptionStatus && (
-                            <div className="mt-1 text-[10px] text-cyan-300">
-                              {yoloMusicTranscriptionStatus}
-                            </div>
-                          )}
-                          <div className="mt-1 text-[10px] text-sf-text-muted">
-                            {yoloMusicAlignProvidedLyrics
-                              ? <>Alignment mode - paste plain lyrics, then generate timed SRT output for the planner to use.</>
-                              : yoloMusicParsedLyrics.isTimed
-                                ? <>Timed lyrics detected - planner uses real times to resolve each shot's <span className="font-mono text-sf-text-secondary">Lyric moment:</span> and to cross-check any <span className="font-mono text-sf-text-secondary">Start at:</span> the LLM produced.</>
-                                : <>Transcription mode - generate SRT from song audio first. Optional <span className="font-mono text-sf-text-secondary">[Name]</span> tags above verses pick which cast member sings if you later switch to alignment mode.</>}
-                          </div>
-                        </div>
-
-                        <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-                          <div>
-                            <label className="text-[10px] text-sf-text-muted uppercase tracking-wider">Concept (optional)</label>
-                            <textarea
-                              value={yoloMusicConcept}
-                              onChange={e => setYoloMusicConcept(e.target.value)}
-                              rows={3}
-                              className="mt-1 w-full bg-sf-dark-800 border border-sf-dark-600 rounded-lg px-3 py-2 text-xs text-sf-text-primary focus:outline-none focus:border-sf-accent resize-y"
-                              placeholder="e.g. a lonely drive through neon-lit city streets, the singer never looks back."
-                            />
-                          </div>
-                          <div>
-                            <label className="text-[10px] text-sf-text-muted uppercase tracking-wider">Song Style / Look Notes (optional)</label>
-                            <textarea
-                              value={yoloMusicStyleNotes}
-                              onChange={e => setYoloMusicStyleNotes(e.target.value)}
-                              rows={3}
-                              className="mt-1 w-full bg-sf-dark-800 border border-sf-dark-600 rounded-lg px-3 py-2 text-xs text-sf-text-primary focus:outline-none focus:border-sf-accent resize-y"
-                              placeholder="e.g. grainy 16mm, warm tungsten interiors, cool neon exteriors, wardrobe: denim + leather."
-                            />
-                          </div>
-                        </div>
-
-                        <div className="rounded-lg border border-sf-dark-700 bg-sf-dark-800/35 p-3">
-                          <div className="flex items-start justify-between gap-3">
-                            <div>
-                              <div className="text-[10px] uppercase tracking-wider text-sf-text-muted">Project Style Cards</div>
-                              <p className="mt-1 text-[10px] text-sf-text-secondary">
-                                Pick a look once, then every shot and chat-AI prompt can inherit it through Style / Look Notes.
-                              </p>
-                            </div>
-                            <span className="rounded-full border border-sf-dark-600 bg-sf-dark-900 px-2 py-0.5 text-[10px] text-sf-text-muted">
-                              First-class style
-                            </span>
-                          </div>
-                          <div className="mt-3 grid grid-cols-1 gap-2 sm:grid-cols-2 xl:grid-cols-4">
-                            {MUSIC_VIDEO_STYLE_CARD_OPTIONS.map((styleCard) => (
-                              <button
-                                key={styleCard.id}
-                                type="button"
-                                onClick={() => handleMusicStyleCardApply(styleCard.notes)}
-                                className="rounded-lg border border-sf-dark-600 bg-sf-dark-900/70 px-3 py-2 text-left transition-colors hover:border-sf-accent/60 hover:bg-sf-accent/10"
-                                title={styleCard.notes}
-                              >
-                                <div className="text-xs font-semibold text-sf-text-primary">{styleCard.label}</div>
-                                <div className="mt-1 line-clamp-2 text-[10px] text-sf-text-muted">{styleCard.notes}</div>
-                              </button>
-                            ))}
-                          </div>
-                        </div>
-
-                        <div>
-                          <div className="flex items-center justify-between gap-2">
-                            <label className="text-[10px] text-sf-text-muted uppercase tracking-wider">
-                              Project Cast {yoloMusicCast.length > 0 ? `(${yoloMusicCast.length})` : ''}
-                            </label>
-                            <button
-                              type="button"
-                              onClick={handleYoloMusicCastAdd}
-                              className="px-2 py-1 rounded border border-sf-dark-500 text-[10px] text-sf-text-secondary hover:text-sf-text-primary hover:border-sf-dark-400 transition-colors"
-                            >
-                              + Add cast member
-                            </button>
-                          </div>
-                          {yoloMusicCast.length === 0 ? (
-                            <div className="mt-1 rounded-lg border border-dashed border-sf-dark-600 bg-sf-dark-800/40 px-3 py-3 text-[11px] text-sf-text-muted">
-                              No cast yet. Click <span className="text-sf-text-secondary">+ Add cast member</span> to pick
-                              an image asset (a still of the singer / band member) and give them a short handle like
-                              <span className="font-mono text-sf-text-secondary">rose</span>. You can then reference them in
-                              your script with <span className="font-mono text-sf-text-secondary">Artist: rose</span> or in
-                              lyrics with <span className="font-mono text-sf-text-secondary">[Rose]</span> tag lines.
-                            </div>
-                          ) : (
-                            <div className="mt-1 space-y-1.5">
-                              {yoloMusicCast.map((entry, idx) => {
-                                const assetOption = assets.find((a) => a?.id === entry?.assetId && a?.type === 'image')
-                                const isDefault = idx === 0
-                                return (
-                                  <div
-                                    key={entry.id || `cast-row-${idx}`}
-                                    className="rounded-lg border border-sf-dark-700 bg-sf-dark-800/60 p-2"
-                                  >
-                                    <div className="grid grid-cols-1 md:grid-cols-[1fr_120px_1fr_120px_32px] gap-1.5 items-center">
-                                      <select
-                                        value={entry?.assetId || ''}
-                                        onChange={(e) => handleYoloMusicCastAssetChange(entry.id, e.target.value || null)}
-                                        className="bg-sf-dark-900 border border-sf-dark-600 rounded px-2 py-1 text-[11px] text-sf-text-primary focus:outline-none focus:border-sf-accent"
-                                      >
-                                        <option value="">Pick image asset…</option>
-                                        {assets.filter((asset) => asset?.type === 'image').map((asset) => (
-                                          <option key={`cast-asset-${entry.id}-${asset.id}`} value={asset.id}>{asset.name}</option>
-                                        ))}
-                                      </select>
-                                      <input
-                                        type="text"
-                                        value={entry?.slug || ''}
-                                        onChange={(e) => handleYoloMusicCastSlugChange(entry.id, e.target.value)}
-                                        placeholder="slug (e.g. rose)"
-                                        className="bg-sf-dark-900 border border-sf-dark-600 rounded px-2 py-1 text-[11px] text-sf-text-primary font-mono focus:outline-none focus:border-sf-accent"
-                                      />
-                                      <input
-                                        type="text"
-                                        value={entry?.label || ''}
-                                        onChange={(e) => handleYoloMusicCastLabelChange(entry.id, e.target.value)}
-                                        placeholder="Display name"
-                                        className="bg-sf-dark-900 border border-sf-dark-600 rounded px-2 py-1 text-[11px] text-sf-text-primary focus:outline-none focus:border-sf-accent"
-                                      />
-                                      <select
-                                        value={entry?.role || 'lead'}
-                                        onChange={(e) => handleYoloMusicCastRoleChange(entry.id, e.target.value)}
-                                        className="bg-sf-dark-900 border border-sf-dark-600 rounded px-2 py-1 text-[11px] text-sf-text-primary focus:outline-none focus:border-sf-accent"
-                                      >
-                                        {MUSIC_VIDEO_CAST_ROLE_OPTIONS.map((option) => (
-                                          <option key={`cast-role-${entry.id}-${option.id}`} value={option.id}>{option.label}</option>
-                                        ))}
-                                      </select>
-                                      <button
-                                        type="button"
-                                        onClick={() => handleYoloMusicCastRemove(entry.id)}
-                                        className="h-7 w-7 rounded border border-sf-dark-600 text-sf-text-muted hover:text-red-400 hover:border-red-500/60 transition-colors flex items-center justify-center"
-                                        title="Remove cast member"
-                                        aria-label={`Remove cast member ${entry?.label || ''}`.trim()}
-                                      >
-                                        <X className="h-3 w-3" />
-                                      </button>
-                                    </div>
-                                    <input
-                                      type="text"
-                                      value={entry?.notes || ''}
-                                      onChange={(e) => handleYoloMusicCastNotesChange(entry.id, e.target.value)}
-                                      placeholder="Optional notes for the LLM brief, e.g. female voice, harsh vocal, guitarist, never sings"
-                                      className="mt-1.5 w-full bg-sf-dark-900 border border-sf-dark-600 rounded px-2 py-1 text-[11px] text-sf-text-primary focus:outline-none focus:border-sf-accent"
-                                    />
-                                    {isDefault && (
-                                      <div className="mt-1 text-[10px] text-sf-text-muted">
-                                        Default lead — used when a shot has no <span className="font-mono">Artist:</span> override and the matched lyric line has no <span className="font-mono">[Name]</span> tag.
-                                      </div>
-                                    )}
-                                    {!assetOption && entry?.assetId && (
-                                      <div className="mt-1 text-[10px] text-yellow-400">
-                                        Image asset missing — it may have been deleted. Pick a replacement or remove this row.
-                                      </div>
-                                    )}
-                                  </div>
-                                )
-                              })}
-                            </div>
-                          )}
-                          <div className="mt-2 text-[10px] text-sf-text-muted">
-                            <div>
-                              Reference cast in your script with <span className="font-mono text-sf-text-secondary">Artist: rose</span>,
-                              <span className="font-mono text-sf-text-secondary">Artist: jake</span>, or
-                              <span className="font-mono text-sf-text-secondary">Artist: both</span> (also
-                              <span className="font-mono">all</span> / <span className="font-mono">band</span>). In lyrics, drop a tag line above the verse:
-                              <span className="font-mono text-sf-text-secondary">[Rose]</span>,
-                              <span className="font-mono text-sf-text-secondary">[Jake]</span>, or
-                              <span className="font-mono text-sf-text-secondary">[Rose, Jake]</span>.
-                              Section markers like <span className="font-mono">[Chorus]</span> and <span className="font-mono">[Verse 1]</span> are ignored.
-                            </div>
-                          </div>
-                        </div>
-
-                        <div>
-                          {/* Tab strip — Master + one tab per saved alt pass.
-                              Clicking a tab switches the script panel below to
-                              that slot; the textarea rebinds automatically.
-                              Shared renderer so the banner on Keyframes/Videos
-                              can pivot between passes using the same controls. */}
-                          {renderPassTabStrip('full')}
-
-                          {/* Header row — contents depend on whether the
-                              active tab is Master or an alt pass. */}
-                          {yoloMusicIsMasterActive ? (
-                            <>
-                              <div className="flex items-center justify-between gap-2 mt-2">
-                                <label className="text-[10px] text-sf-text-muted uppercase tracking-wider">Director Script</label>
-                                <div className="flex items-center gap-2">
-                                  <button
-                                    type="button"
-                                    onClick={() => {
-                                      // Only overwrite when the script is empty — otherwise we'd
-                                      // clobber the user's in-progress work. If they want a fresh
-                                      // start, they can clear the textarea first.
-                                      if (!yoloMusicScript.trim()) {
-                                        setYoloMusicScript(MUSIC_VIDEO_SCRIPT_TEMPLATE)
-                                      } else if (window.confirm('Replace the current script with the template?')) {
-                                        setYoloMusicScript(MUSIC_VIDEO_SCRIPT_TEMPLATE)
-                                      }
-                                    }}
-                                    className="px-2 py-1 rounded border border-sf-dark-500 text-[10px] text-sf-text-secondary hover:text-sf-text-primary hover:border-sf-dark-400 transition-colors"
-                                  >
-                                    Start from template
-                                  </button>
-                                  <button
-                                    type="button"
-                                    onClick={() => { void copyTextToClipboard(MUSIC_VIDEO_SCRIPT_TEMPLATE) }}
-                                    className="px-2 py-1 rounded border border-sf-dark-500 text-[10px] text-sf-text-secondary hover:text-sf-text-primary hover:border-sf-dark-400 transition-colors"
-                                  >
-                                    Copy Template
-                                  </button>
-                                  <button
-                                    type="button"
-                                    onClick={() => {
-                                      const llmPrompt = buildMusicVideoLLMPrompt({
-                                        songName: yoloMusicAudioAsset?.name || '',
-                                        songDurationSeconds: yoloMusicSongDurationSeconds,
-                                        targetDuration: yoloMusicTargetDuration,
-                                        concept: yoloMusicConcept,
-                                        styleNotes: yoloMusicBriefStyleNotes,
-                                        lyrics: yoloMusicLyrics,
-                                        cast: yoloMusicResolvedCast,
-                                      })
-                                      void copyTextToClipboard(llmPrompt)
-                                    }}
-                                    title="Copy a ready-to-paste prompt (cast + concept + lyrics/SRT + strict format spec) you can hand to Claude/GPT/Gemini to generate a timing-correct script."
-                                    className="px-2 py-1 rounded border border-sf-accent/50 bg-sf-accent/10 text-[10px] text-sf-accent hover:bg-sf-accent/20 transition-colors"
-                                  >
-                                    Copy LLM Prompt
-                                  </button>
-                                </div>
-                              </div>
-                              <div className="mt-2 flex flex-wrap items-center gap-2">
-                                <span className="text-[10px] uppercase tracking-wider text-sf-text-muted">
-                                  Alt passes:
-                                </span>
-                                <button
-                                  type="button"
-                                  onClick={() => {
-                                    if (!yoloMusicScript.trim()) {
-                                      setFormError('Write or paste your master Director Script first — alt passes inherit its timings.')
-                                      return
-                                    }
-                                    // eslint-disable-next-line no-alert
-                                    const variant = window.prompt(
-                                      'Describe the alt performance setting (e.g. "Jake alone in the Volvo at night, dash glow on his face"). Leave blank to cancel.',
-                                      ''
-                                    )
-                                    if (!variant || !variant.trim()) return
-                                    handleCreateMusicAltScript({ passType: 'alt_performance', variantDescriptor: variant.trim() })
-                                  }}
-                                  title="Second performance pass in a different setting (car, rooftop, etc.) that intercuts with the master. Creates a new tab and copies the LLM prompt."
-                                  className="px-2 py-1 rounded border border-sf-dark-500 text-[10px] text-sf-text-secondary hover:text-sf-text-primary hover:border-sf-dark-400 transition-colors"
-                                >
-                                  + Alt Performance
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={() => {
-                                    handleCreateMusicAltScript({ passType: 'environmental_broll' })
-                                  }}
-                                  title="No-performer b-roll of the world: empty rooms, exteriors, weather, landscapes. Creates a new tab and copies the LLM prompt."
-                                  className="px-2 py-1 rounded border border-sf-dark-500 text-[10px] text-sf-text-secondary hover:text-sf-text-primary hover:border-sf-dark-400 transition-colors"
-                                >
-                                  + Environmental B-roll
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={() => {
-                                    handleCreateMusicAltScript({ passType: 'detail_broll' })
-                                  }}
-                                  title="Tight macro/insert b-roll: gear, objects, hands, textures. Creates a new tab and copies the LLM prompt."
-                                  className="px-2 py-1 rounded border border-sf-dark-500 text-[10px] text-sf-text-secondary hover:text-sf-text-primary hover:border-sf-dark-400 transition-colors"
-                                >
-                                  + Detail B-roll
-                                </button>
-                                <span className="text-[10px] text-sf-text-muted">
-                                  Each alt pass opens in its own tab and inherits this master's timings.
-                                </span>
-                              </div>
-                            </>
-                          ) : (
-                            <div className="mt-2 flex flex-wrap items-center justify-between gap-2">
-                              <div className="flex items-center gap-2 min-w-0 flex-1">
-                                <span className="px-1.5 py-0.5 rounded bg-sf-dark-700 text-[9px] font-bold tracking-wider text-sf-text-secondary">
-                                  {getMusicVideoPassBadge(yoloMusicActiveAltScript.passType)}
-                                </span>
-                                <input
-                                  type="text"
-                                  value={yoloMusicActiveAltScript.label}
-                                  onChange={(e) => handleMusicAltScriptRename(yoloMusicActiveAltScript.id, e.target.value)}
-                                  placeholder="Pass label"
-                                  className="flex-1 min-w-[8rem] max-w-[20rem] bg-sf-dark-900 border border-sf-dark-600 rounded px-2 py-1 text-[11px] text-sf-text-primary focus:outline-none focus:border-sf-accent"
-                                />
-                                {yoloMusicActiveAltScript.passType === 'alt_performance' && yoloMusicActiveAltScript.variantDescriptor && (
-                                  <span className="text-[10px] text-sf-text-muted truncate" title={yoloMusicActiveAltScript.variantDescriptor}>
-                                    variant: {yoloMusicActiveAltScript.variantDescriptor}
-                                  </span>
-                                )}
-                              </div>
-                              <div className="flex items-center gap-2">
-                                <button
-                                  type="button"
-                                  onClick={() => {
-                                    if (!yoloMusicScript.trim()) {
-                                      setFormError('Write or paste your master Director Script first — this alt pass inherits its timings.')
-                                      return
-                                    }
-                                    const prompt = buildMusicVideoAltPrompt({
-                                      passType: yoloMusicActiveAltScript.passType,
-                                      variantDescriptor: yoloMusicActiveAltScript.variantDescriptor,
-                                    })
-                                    void copyTextToClipboard(prompt)
-                                  }}
-                                  title="Re-copy this pass's LLM prompt using the CURRENT master script. Useful when the master changed after the pass was first created."
-                                  className="px-2 py-1 rounded border border-sf-accent/50 bg-sf-accent/10 text-[10px] text-sf-accent hover:bg-sf-accent/20 transition-colors"
-                                >
-                                  Re-copy LLM Prompt
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={() => handleMusicAltScriptDelete(yoloMusicActiveAltScript.id)}
-                                  title="Delete this alt pass."
-                                  className="px-2 py-1 rounded border border-sf-dark-500 text-[10px] text-sf-text-secondary hover:text-red-400 hover:border-red-500/60 transition-colors"
-                                >
-                                  Delete
-                                </button>
-                              </div>
-                            </div>
-                          )}
-
-                          <div className="mt-3 rounded-lg border border-sf-dark-700 bg-sf-dark-800/45 p-3">
-                            <div className="flex flex-wrap items-start justify-between gap-2">
-                              <div>
-                                <div className="text-[10px] uppercase tracking-wider text-sf-text-muted">Shot control chips</div>
-                                <p className="mt-1 text-[10px] text-sf-text-secondary">
-                                  Click a chip to add director-format guidance to the active script. These compile into the same Camera, Keyframe prompt, Motion prompt, and Shot type fields used by the planner.
-                                </p>
-                              </div>
-                              <span className="rounded-full border border-sf-dark-600 bg-sf-dark-900 px-2 py-0.5 text-[10px] text-sf-text-muted">
-                                LTX-style quick controls
-                              </span>
-                            </div>
-                            <div className="mt-3 grid grid-cols-1 gap-2 lg:grid-cols-2">
-                              {[
-                                ['Camera', MUSIC_VIDEO_CAMERA_MOVE_OPTIONS],
-                                ['Shot size', MUSIC_VIDEO_SHOT_SIZE_OPTIONS],
-                                ['Energy', MUSIC_VIDEO_ENERGY_OPTIONS],
-                                ['Performance mode', MUSIC_VIDEO_PERFORMANCE_MODE_OPTIONS],
-                              ].map(([groupLabel, options]) => (
-                                <div key={groupLabel} className="rounded-lg border border-sf-dark-700 bg-sf-dark-900/55 p-2">
-                                  <div className="mb-1.5 text-[9px] font-semibold uppercase tracking-[0.16em] text-sf-text-muted">{groupLabel}</div>
-                                  <div className="flex flex-wrap gap-1.5">
-                                    {options.map((option) => (
-                                      <button
-                                        key={`${groupLabel}-${option.id}`}
-                                        type="button"
-                                        onClick={() => handleMusicScriptQuickChip(option.scriptLine)}
-                                        className="rounded-full border border-sf-dark-600 px-2 py-1 text-[10px] text-sf-text-secondary transition-colors hover:border-sf-accent/60 hover:bg-sf-accent/10 hover:text-sf-text-primary"
-                                        title={option.scriptLine}
-                                      >
-                                        {option.label}
-                                      </button>
-                                    ))}
-                                  </div>
-                                </div>
-                              ))}
-                            </div>
-                          </div>
-
-                          <textarea
-                            value={yoloMusicIsMasterActive ? yoloMusicScript : yoloMusicActiveAltScript.script}
-                            onChange={e => {
-                              if (yoloMusicIsMasterActive) {
-                                setYoloMusicScript(e.target.value)
-                              } else {
-                                handleMusicAltScriptChangeContent(yoloMusicActiveAltScript.id, e.target.value)
-                              }
-                            }}
-                            rows={16}
-                            className="mt-1 w-full bg-sf-dark-800 border border-sf-dark-600 rounded-lg px-3 py-2 text-xs text-sf-text-primary focus:outline-none focus:border-sf-accent resize-y font-mono"
-                            placeholder={yoloMusicIsMasterActive
-                              ? 'Shot 1: ...\nStart at: 0:00\nLyric moment: "..."\nShot type: performance | performance_wide | b_roll\nArtist: rose | jake | both\nKeyframe prompt: ...\nMotion prompt: ...\nCamera: ...\nLength: 3\n\nShot 2: ...\n'
-                              : 'Paste the alt pass output from your LLM here.\n\nShot 1: ...\nStart at: 0:00\nShot type: b_roll\nKeyframe prompt: ...\nMotion prompt: ...\nCamera: ...\nLength: 4\n\nShot 2: ...\n'
-                            }
-                          />
-                          <div className="mt-1 text-[10px] text-sf-text-muted">
-                            {yoloMusicIsMasterActive ? (
-                              <>One shot per block. <span className="font-mono text-sf-text-secondary">Start at:</span> pins the shot to an absolute time (use the SRT above). <span className="font-mono text-sf-text-secondary">Shot type</span> drives whether the singer is visible lip-syncing (performance / performance_wide) or cut away (b_roll). Each shot runs the LTX 2.3 audio workflow independently.</>
-                            ) : (
-                              <>This is an alt <span className="text-sf-text-secondary">{getMusicVideoPassDisplayName(yoloMusicActiveAltScript.passType)}</span> pass. Click <span className="text-sf-text-secondary">Build Plan</span> to parse it into shots — after that the storyboard, keyframe, and video steps operate on this pass&apos;s shots just like the master. Switch back to Master anytime; each pass keeps its own plan.</>
-                            )}
-                          </div>
-                          {!yoloMusicIsMasterActive && yoloMusicActiveAltParse && (() => {
-                            const parse = yoloMusicActiveAltParse
-                            if (parse.state === 'empty') {
-                              return (
-                                <div className="mt-2 rounded-lg border border-sf-dark-700 bg-sf-dark-800/40 px-3 py-2 text-[10px] text-sf-text-muted">
-                                  Paste the LLM output above to see a parse preview (shot count, coverage, warnings).
-                                </div>
-                              )
-                            }
-                            if (parse.state === 'unparsed') {
-                              return (
-                                <div className="mt-2 rounded-lg border border-red-500/40 bg-red-500/10 px-3 py-2">
-                                  <div className="text-[10px] uppercase tracking-wider text-red-400">
-                                    Could not parse this script
-                                  </div>
-                                  <div className="mt-1 text-[11px] text-red-200/90 leading-snug">
-                                    The parser didn't find any valid shot blocks. Make sure each shot starts with <span className="font-mono">Shot N:</span> and includes at least a <span className="font-mono">Keyframe prompt</span> and <span className="font-mono">Motion prompt</span>.
-                                  </div>
-                                  {parse.warnings.length > 0 && (
-                                    <ul className="mt-1 space-y-0.5">
-                                      {parse.warnings.slice(0, 4).map((w, idx) => (
-                                        <li key={`alt-unparsed-w-${idx}`} className="text-[10px] text-red-200/80 leading-snug">
-                                          {w?.message || String(w)}
-                                        </li>
-                                      ))}
-                                    </ul>
-                                  )}
-                                </div>
-                              )
-                            }
-                            const tone = parse.state === 'warning'
-                              ? { border: 'border-yellow-500/40', bg: 'bg-yellow-500/10', label: 'text-yellow-400', body: 'text-yellow-200/90', soft: 'text-yellow-200/60' }
-                              : { border: 'border-emerald-500/40', bg: 'bg-emerald-500/10', label: 'text-emerald-400', body: 'text-emerald-200/90', soft: 'text-emerald-200/60' }
-                            const coveragePct = yoloMusicSongDurationSeconds > 0
-                              ? Math.round((parse.totalLengthSec / yoloMusicSongDurationSeconds) * 100)
-                              : null
-                            return (
-                              <div className={`mt-2 rounded-lg border ${tone.border} ${tone.bg} px-3 py-2`}>
-                                <div className={`text-[10px] uppercase tracking-wider ${tone.label}`}>
-                                  Parse preview · {parse.state === 'warning' ? `${parse.warnings.length} warning${parse.warnings.length === 1 ? '' : 's'}` : 'clean'}
-                                </div>
-                                <div className={`mt-1 text-[11px] ${tone.body} leading-snug flex flex-wrap gap-x-3 gap-y-0.5`}>
-                                  <span><span className="font-mono">{parse.shotCount}</span> shot{parse.shotCount === 1 ? '' : 's'}</span>
-                                  <span><span className="font-mono">{formatSecondsAsMMSS(parse.totalLengthSec)}</span> total length{coveragePct !== null ? ` (${coveragePct}% of song)` : ''}</span>
-                                  {parse.coverageGaps.length > 0 && (
-                                    <span className={tone.soft}>
-                                      {parse.coverageGaps.length} gap{parse.coverageGaps.length === 1 ? '' : 's'}: {parse.coverageGaps.slice(0, 3).map((g) => `${formatSecondsAsMMSS(g.start)}–${formatSecondsAsMMSS(g.end)}`).join(', ')}{parse.coverageGaps.length > 3 ? '…' : ''}
-                                    </span>
-                                  )}
-                                </div>
-                                {parse.state === 'warning' && parse.warnings.length > 0 && (
-                                  <ul className="mt-1 space-y-0.5">
-                                    {parse.warnings.slice(0, 4).map((w, idx) => (
-                                      <li key={`alt-w-${idx}`} className={`text-[11px] ${tone.body} leading-snug`}>
-                                        {w?.message || String(w)}
-                                      </li>
-                                    ))}
-                                    {parse.warnings.length > 4 && (
-                                      <li className={`text-[10px] ${tone.soft}`}>
-                                        …and {parse.warnings.length - 4} more.
-                                      </li>
-                                    )}
-                                  </ul>
-                                )}
-                                <div className={`mt-1 text-[10px] ${tone.soft}`}>
-                                  Live parse of the textarea. Click <span className="font-mono">Build Plan</span> to promote this into the shot plan for the Storyboard / Keyframes / Videos steps.
-                                </div>
-                              </div>
-                            )
-                          })()}
-                          {!yoloMusicIsMasterActive
-                            && yoloMusicActiveAltParse
-                            && (yoloMusicActiveAltParse.state === 'ok' || yoloMusicActiveAltParse.state === 'warning')
-                            && yoloMusicSongDurationSeconds > 0
-                            && (() => {
-                              // Coverage sparkline — a single-row horizontal bar where each
-                              // parsed shot maps to a proportional slice of the song duration.
-                              // Overlapping shots will overlap visually (that's fine; the
-                              // planner warnings already flag overlaps).
-                              const songDur = yoloMusicSongDurationSeconds
-                              const scenes = yoloMusicActiveAltParse.scenes || []
-                              const isWarning = yoloMusicActiveAltParse.state === 'warning'
-                              const barColor = isWarning ? 'bg-yellow-400/80' : 'bg-emerald-400/80'
-                              const segments = []
-                              for (const scene of scenes) {
-                                for (const shot of scene?.shots || []) {
-                                  const start = Math.max(0, Number(shot?.audioStart ?? 0) || 0)
-                                  const len = Math.max(0, Number(shot?.durationSeconds ?? shot?.length ?? 0) || 0)
-                                  if (len <= 0) continue
-                                  const leftPct = Math.min(100, (start / songDur) * 100)
-                                  const widthPct = Math.max(0.4, Math.min(100 - leftPct, (len / songDur) * 100))
-                                  segments.push({
-                                    key: `${scene.id}-${shot.id}`,
-                                    leftPct,
-                                    widthPct,
-                                    title: `${scene.label || `Shot ${scene.index}`} · ${formatSecondsAsMMSS(start)}–${formatSecondsAsMMSS(start + len)} (${len.toFixed(1)}s)`,
-                                  })
-                                }
-                              }
-                              if (segments.length === 0) return null
-                              return (
-                                <div className="mt-2 rounded-lg border border-sf-dark-700 bg-sf-dark-800/40 px-3 py-2">
-                                  <div className="flex items-center justify-between text-[10px] text-sf-text-muted mb-1">
-                                    <span className="uppercase tracking-wider">Coverage map</span>
-                                    <span>
-                                      <span className="font-mono text-sf-text-secondary">{formatSecondsAsMMSS(0)}</span>
-                                      {' → '}
-                                      <span className="font-mono text-sf-text-secondary">{formatSecondsAsMMSS(songDur)}</span>
-                                    </span>
-                                  </div>
-                                  <div className="relative h-3 w-full rounded bg-sf-dark-900/70 overflow-hidden">
-                                    {segments.map((seg) => (
-                                      <div
-                                        key={seg.key}
-                                        className={`absolute top-0 bottom-0 ${barColor} rounded-sm`}
-                                        style={{ left: `${seg.leftPct}%`, width: `${seg.widthPct}%` }}
-                                        title={seg.title}
-                                      />
-                                    ))}
-                                  </div>
-                                  <div className="mt-1 text-[10px] text-sf-text-muted">
-                                    Each bar is one parsed shot placed at its <span className="font-mono">Start at:</span> on the song timeline. Dark gaps are uncovered seconds — fill them in the LLM prompt if the pass needs full coverage.
-                                  </div>
-                                </div>
-                              )
-                            })()}
-                          {!yoloMusicIsMasterActive
-                            && yoloMusicActiveAltParse
-                            && (yoloMusicActiveAltParse.state === 'ok' || yoloMusicActiveAltParse.state === 'warning')
-                            && (() => {
-                              const scenes = yoloMusicActiveAltParse.scenes || []
-                              const flatShots = []
-                              for (const scene of scenes) {
-                                for (const shot of scene?.shots || []) {
-                                  flatShots.push({ scene, shot })
-                                }
-                              }
-                              if (flatShots.length === 0) return null
-                              const truncate = (text, max = 140) => {
-                                const s = String(text || '').trim()
-                                if (!s) return ''
-                                return s.length > max ? `${s.slice(0, max - 1)}…` : s
-                              }
-                              return (
-                                <div className="mt-2 rounded-lg border border-sf-dark-700 bg-sf-dark-800/40">
-                                  <button
-                                    type="button"
-                                    onClick={() => setAltPassBreakdownExpanded((prev) => !prev)}
-                                    className="flex w-full items-center justify-between gap-2 px-3 py-2 text-left"
-                                  >
-                                    <span className="text-[10px] uppercase tracking-wider text-sf-text-muted">
-                                      Shot breakdown ({flatShots.length})
-                                    </span>
-                                    {altPassBreakdownExpanded ? (
-                                      <ChevronDown className="h-3.5 w-3.5 text-sf-text-muted" />
-                                    ) : (
-                                      <ChevronRight className="h-3.5 w-3.5 text-sf-text-muted" />
-                                    )}
-                                  </button>
-                                  {altPassBreakdownExpanded && (
-                                    <div className="border-t border-sf-dark-700 px-3 py-2 max-h-80 overflow-y-auto space-y-2">
-                                      {flatShots.map(({ scene, shot }) => {
-                                        const start = Number(shot?.audioStart ?? 0) || 0
-                                        const len = Number(shot?.durationSeconds ?? shot?.length ?? 0) || 0
-                                        const musicShotType = String(shot?.musicShotType || '')
-                                        const lyricMoment = String(shot?.scriptLyricMoment || '').trim()
-                                        const keyframe = truncate(shot?.keyframePromptRaw || shot?.imageBeat)
-                                        const motion = truncate(shot?.motionPromptRaw || shot?.videoBeat)
-                                        const camera = String(shot?.cameraDirection || '').trim()
-                                        return (
-                                          <div
-                                            key={`${scene.id}-${shot.id}`}
-                                            className="rounded border border-sf-dark-700/60 bg-sf-dark-900/40 px-2 py-1.5"
-                                          >
-                                            <div className="flex items-center justify-between gap-2 text-[10px]">
-                                              <span className="font-mono text-sf-text-secondary truncate">
-                                                {scene.label || `Shot ${scene.index}`}
-                                              </span>
-                                              <span className="text-sf-text-muted flex items-center gap-2 flex-shrink-0">
-                                                {musicShotType && (
-                                                  <span className="rounded bg-sf-dark-700 px-1 py-[1px] text-[9px] uppercase tracking-wider">
-                                                    {musicShotType}
-                                                  </span>
-                                                )}
-                                                <span className="font-mono">
-                                                  {formatSecondsAsMMSS(start)} · {len.toFixed(1)}s
-                                                </span>
-                                              </span>
-                                            </div>
-                                            {lyricMoment && (
-                                              <div className="mt-0.5 text-[10px] italic text-sf-text-muted truncate">
-                                                “{lyricMoment}”
-                                              </div>
-                                            )}
-                                            {keyframe && (
-                                              <div className="mt-1 text-[10px] text-sf-text-secondary leading-snug">
-                                                <span className="text-sf-text-muted">Keyframe: </span>
-                                                {keyframe}
-                                              </div>
-                                            )}
-                                            {motion && (
-                                              <div className="mt-0.5 text-[10px] text-sf-text-secondary leading-snug">
-                                                <span className="text-sf-text-muted">Motion: </span>
-                                                {motion}
-                                              </div>
-                                            )}
-                                            {camera && (
-                                              <div className="mt-0.5 text-[10px] text-sf-text-muted leading-snug">
-                                                <span>Camera: </span>
-                                                <span className="font-mono text-sf-text-secondary">{camera}</span>
-                                              </div>
-                                            )}
-                                          </div>
-                                        )
-                                      })}
-                                    </div>
-                                  )}
-                                </div>
-                              )
-                            })()}
-                          <div className="mt-2 rounded-lg border border-sf-dark-700 bg-sf-dark-800/45 p-3">
-                            <button
-                              type="button"
-                              onClick={() => setDirectorFormatExpanded((prev) => !prev)}
-                              className="flex w-full items-center justify-between gap-2 text-left"
-                            >
-                              <span className="text-[10px] uppercase tracking-wider text-yellow-400">Recommended Director Format (Music Video)</span>
-                              {directorFormatExpanded ? (
-                                <ChevronDown className="h-3.5 w-3.5 text-sf-text-muted" />
-                              ) : (
-                                <ChevronRight className="h-3.5 w-3.5 text-sf-text-muted" />
-                              )}
-                            </button>
-                            {directorFormatExpanded && (
-                              <>
-                                <div className="mt-1 text-[10px] text-sf-text-muted">
-                                  Ask your AI to return this exact structure. Each Shot block becomes one generated video clip. <span className="font-mono text-sf-text-secondary">Start at:</span>, Lyric moment, Artist, and Shot type are music-video-only fields; everything else mirrors the ad format. The "Copy LLM Prompt" button assembles this plus your cast, lyrics, and SRT — hand it to Claude/GPT/Gemini and paste the result back.
-                                </div>
-                                <textarea
-                                  readOnly
-                                  value={MUSIC_VIDEO_SCRIPT_TEMPLATE}
-                                  rows={16}
-                                  spellCheck={false}
-                                  onFocus={(event) => event.target.select()}
-                                  onClick={(event) => event.target.select()}
-                                  className="mt-2 w-full resize-y overflow-auto rounded border border-sf-dark-700 bg-sf-dark-900/70 p-2 font-mono text-[10px] leading-5 text-sf-text-secondary focus:outline-none focus:border-sf-accent"
-                                />
-                              </>
-                            )}
-                          </div>
-                        </div>
-
-                        {yoloMusicActiveTargetPlanWarnings.length > 0 && (
-                          <div className="rounded-lg border border-yellow-500/40 bg-yellow-500/10 px-3 py-2">
-                            <div className="text-[10px] uppercase tracking-wider text-yellow-400">
-                              Planner warnings ({yoloMusicActiveTargetPlanWarnings.length})
-                            </div>
-                            <ul className="mt-1 space-y-0.5">
-                              {yoloMusicActiveTargetPlanWarnings.slice(0, 6).map((warning, idx) => (
-                                <li
-                                  key={`mv-warning-${idx}`}
-                                  className="text-[11px] text-yellow-200/90 leading-snug"
-                                >
-                                  {warning?.message || String(warning)}
-                                </li>
-                              ))}
-                              {yoloMusicActiveTargetPlanWarnings.length > 6 && (
-                                <li className="text-[10px] text-yellow-200/60">
-                                  …and {yoloMusicActiveTargetPlanWarnings.length - 6} more. Fix the highlighted rows and rebuild the plan.
-                                </li>
-                              )}
-                            </ul>
-                            <div className="mt-1 text-[10px] text-yellow-200/60">
-                              These are advisory — the plan still built, but those shots fell back to the default cast member (or no reference at all).
-                            </div>
-                          </div>
-                        )}
-                      </>
-                    )}
-
-                    {directorSubTab === 'plan-script' && !isYoloMusicMode && (
-                      <>
-                        <div>
-                          <div className="flex items-center justify-between gap-2">
-                            <label className="text-[10px] text-sf-text-muted uppercase tracking-wider">Ad Script</label>
-                            <div className="flex items-center gap-2">
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  if (!yoloScript.trim()) {
-                                    setYoloScript(DIRECTOR_SCRIPT_TEMPLATE)
-                                  } else if (window.confirm('Replace the current ad script with the template?')) {
-                                    setYoloScript(DIRECTOR_SCRIPT_TEMPLATE)
-                                  }
-                                }}
-                                className="px-2 py-1 rounded border border-sf-dark-500 text-[10px] text-sf-text-secondary hover:text-sf-text-primary hover:border-sf-dark-400 transition-colors"
-                              >
-                                Start from template
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => { void copyTextToClipboard(DIRECTOR_SCRIPT_TEMPLATE) }}
-                                className="px-2 py-1 rounded border border-sf-dark-500 text-[10px] text-sf-text-secondary hover:text-sf-text-primary hover:border-sf-dark-400 transition-colors"
-                              >
-                                Copy Template
-                              </button>
-                              <button
-                                type="button"
-                                onClick={handleInsertAdNativeTextClips}
-                                disabled={yoloAdNativeTextEntries.length === 0}
-                                title={yoloAdNativeTextEntries.length === 0 ? 'Build a plan with Text overlay or End card fields first' : 'Insert text-overlay and end-card fields as timeline text clips'}
-                                className={`px-2 py-1 rounded border text-[10px] transition-colors ${
-                                  yoloAdNativeTextEntries.length === 0
-                                    ? 'border-sf-dark-600 text-sf-text-muted cursor-not-allowed'
-                                    : 'border-sf-accent/50 bg-sf-accent/10 text-sf-accent hover:bg-sf-accent/20'
-                                }`}
-                              >
-                                Insert Text Cards
-                              </button>
-                            </div>
-                          </div>
-                          <div className="mt-2 rounded-lg border border-sf-dark-700 bg-sf-dark-800/35 p-3">
-                            <div className="flex items-center justify-between gap-2">
-                              <div>
-                                <div className="text-[10px] uppercase tracking-wider text-sf-text-muted">Ad shot control chips</div>
-                                <p className="mt-1 text-[10px] text-sf-text-muted">
-                                  Click a chip to append valid ad director-format lines to the current script.
-                                </p>
-                              </div>
-                              <span className="rounded-full border border-sf-dark-600 bg-sf-dark-900 px-2 py-0.5 text-[10px] text-sf-text-muted">
-                                Commercial grammar
-                              </span>
-                            </div>
-                            {[
-                              { label: 'Commercial beat', options: YOLO_AD_COMMERCIAL_BEAT_OPTIONS },
-                              { label: 'Product view', options: YOLO_AD_PRODUCT_VIEW_OPTIONS },
-                              { label: 'Camera', options: YOLO_AD_CAMERA_CHIP_OPTIONS },
-                              { label: 'Energy', options: YOLO_AD_ENERGY_OPTIONS },
-                              { label: 'Talent', options: YOLO_AD_TALENT_MODE_OPTIONS },
-                            ].map((group) => (
-                              <div key={`ad-chip-group-${group.label}`} className="mt-3">
-                                <div className="mb-1 text-[10px] uppercase tracking-wider text-sf-text-muted">{group.label}</div>
-                                <div className="flex flex-wrap gap-1">
-                                  {group.options.map((option) => (
-                                    <button
-                                      key={`ad-chip-${group.label}-${option.id}`}
-                                      type="button"
-                                      onClick={() => handleAdScriptQuickChip(option.scriptLine)}
-                                      className="rounded-full border border-sf-dark-600 bg-sf-dark-900/70 px-2 py-1 text-[10px] text-sf-text-secondary transition-colors hover:border-sf-accent/60 hover:text-sf-text-primary hover:bg-sf-accent/10"
-                                      title={option.scriptLine}
-                                    >
-                                      {option.label}
-                                    </button>
-                                  ))}
-                                </div>
-                              </div>
-                            ))}
-                          </div>
-                          <textarea
-                            value={yoloScript}
-                            onChange={e => setYoloScript(e.target.value)}
-                            rows={12}
-                            className="mt-1 w-full bg-sf-dark-800 border border-sf-dark-600 rounded-lg px-3 py-2 text-xs text-sf-text-primary focus:outline-none focus:border-sf-accent resize-y"
-                            placeholder="Paste your director script here. Recommended: Scene 1 + Scene context + Shot 1 + Ad beat + Product mode + Talent mode + Shot type + Keyframe prompt + Motion prompt + Camera + Text overlay / End card + Duration."
-                          />
-                          <div className="mt-2 rounded-lg border border-sf-dark-700 bg-sf-dark-800/45 p-3">
-                            <button
-                              type="button"
-                              onClick={() => setDirectorFormatExpanded((prev) => !prev)}
-                              className="flex w-full items-center justify-between gap-2 text-left"
-                            >
-                              <span className="text-[10px] uppercase tracking-wider text-yellow-400">Recommended Director Format</span>
-                              {directorFormatExpanded ? (
-                                <ChevronDown className="h-3.5 w-3.5 text-sf-text-muted" />
-                              ) : (
-                                <ChevronRight className="h-3.5 w-3.5 text-sf-text-muted" />
-                              )}
-                            </button>
-                            {directorFormatExpanded && (
-                              <>
-                                <div className="mt-1 text-[10px] text-sf-text-muted">
-                                  Ask your AI to return this exact structure. Director Mode uses commercial beat, product mode, talent mode, dialogue, text overlay, end card, prompts, camera notes, and duration when present. Text-heavy fields should become editor-native text clips, not AI-rendered typography.
-                                </div>
-                                <textarea
-                                  readOnly
-                                  value={DIRECTOR_SCRIPT_TEMPLATE}
-                                  rows={14}
-                                  spellCheck={false}
-                                  onFocus={(event) => event.target.select()}
-                                  onClick={(event) => event.target.select()}
-                                  className="mt-2 w-full resize-y overflow-auto rounded border border-sf-dark-700 bg-sf-dark-900/70 p-2 font-mono text-[10px] leading-5 text-sf-text-secondary focus:outline-none focus:border-sf-accent"
-                                />
-                              </>
-                            )}
-                          </div>
-                        </div>
-
-                        <div>
-                          <label className="text-[10px] text-sf-text-muted uppercase tracking-wider">Style / Brand Notes (optional)</label>
-                          <textarea
-                            value={yoloStyleNotes}
-                            onChange={e => setYoloStyleNotes(sanitizeDirectorStyleNotesInput(e.target.value))}
-                            rows={3}
-                            className="mt-1 w-full bg-sf-dark-800 border border-sf-dark-600 rounded-lg px-3 py-2 text-xs text-sf-text-primary focus:outline-none focus:border-sf-accent resize-y"
-                            placeholder="e.g. premium skincare brand, warm daylight, soft contrast, modern typography."
-                          />
-                          <div className="mt-1 text-[10px] text-sf-text-muted">
-                            Build/Rebuild Plan combines these notes with the product, brand, model, format, and platform controls above.
-                          </div>
-                        </div>
-                      </>
-                    )}
-
-                    {directorSubTab === 'setup' && isYoloMusicMode && (
-                      <>
-                        {/*
-                          Music Video setup — simplified vs Ad. We only need song
-                          length, keyframe quality, and a heads-up that the video
-                          pass workflow is fixed (LTX 2.3 audio-conditioned).
-                        */}
-                        <div className="grid grid-cols-1 md:grid-cols-2 gap-3 items-stretch">
-                          <div className="h-full p-3 rounded-lg bg-sf-dark-800/45 border border-sf-dark-700">
-                            <div className="text-[10px] text-sf-text-muted uppercase tracking-wider">Song Length</div>
-                            <p className="mt-1 text-[10px] text-sf-text-muted">
-                              Total song duration in seconds. Used to estimate each shot's position
-                              in the song when a Lyric moment is declared in the script. Shot count is
-                              driven entirely by the director script — one "Shot N:" block = one clip.
-                            </p>
-                            <div className="mt-2">
-                              <label className="text-[10px] text-sf-text-muted uppercase tracking-wider">Song Duration (s)</label>
-                              <input
-                                type="number"
-                                min={5}
-                                max={600}
-                                value={yoloMusicTargetDuration}
-                                onChange={e => setYoloMusicTargetDuration(Number(e.target.value) || 30)}
-                                className="mt-1 w-full bg-sf-dark-800 border border-sf-dark-600 rounded px-2 py-1 text-xs text-sf-text-primary"
-                              />
-                            </div>
-                          </div>
-
-                          <div className="h-full p-3 rounded-lg bg-sf-dark-800/45 border border-sf-dark-700">
-                            <div className="text-[10px] text-sf-text-muted uppercase tracking-wider">Quality</div>
-                            <p className="mt-1 text-[10px] text-sf-text-muted">
-                              Picks the keyframe (still) workflow. The video pass is fixed to the
-                              LTX 2.3 audio-conditioned workflow because lip-sync grounding only
-                              works there.
-                            </p>
-                            <div className="mt-2 grid grid-cols-3 gap-1">
-                              {['draft', 'balanced', 'premium'].map((profileId) => {
-                                const isSelected = yoloMusicQualityProfile === profileId
-                                return (
-                                  <button
-                                    key={`mv-quality-${profileId}`}
-                                    type="button"
-                                    onClick={() => setYoloMusicQualityProfile(profileId)}
-                                    className={`rounded px-2 py-1.5 text-[10px] transition-colors capitalize ${
-                                      isSelected
-                                        ? 'bg-sf-accent text-white'
-                                        : 'border border-sf-dark-600 text-sf-text-muted hover:text-sf-text-primary hover:border-sf-dark-500'
-                                    }`}
-                                  >
-                                    {profileId}
-                                  </button>
-                                )
-                              })}
-                            </div>
-                          </div>
-                        </div>
-
-                        <div className="p-3 rounded-lg border border-amber-500/25 bg-amber-500/10">
-                          <div className="text-[10px] uppercase tracking-[0.14em] text-amber-300 font-semibold">Heads up</div>
-                          <div className="mt-1 text-[10px] text-sf-text-secondary leading-relaxed">
-                            The Music Video video pass always runs the LTX 2.3 audio-conditioned
-                            workflow locally (requires ~24GB VRAM). Cloud upscaling is available
-                            after the fact via the Assets panel.
-                          </div>
-                        </div>
-                      </>
-                    )}
-
-                    {directorSubTab === 'setup' && !isYoloMusicMode && (
-                      <>
-                        <div className="grid grid-cols-1 xl:grid-cols-3 gap-3 items-stretch">
-                          <div className="h-full p-3 rounded-lg bg-sf-dark-800/45 border border-sf-dark-700">
-                            <div className="text-[10px] text-sf-text-muted uppercase tracking-wider">Product / Brand</div>
-                            <p className="mt-1 text-[10px] text-sf-text-muted">
-                              Product and brand details become global prompt anchors and native end-card defaults.
-                            </p>
-                            <div className="mt-2 grid grid-cols-1 gap-2">
-                              <input
-                                type="text"
-                                value={yoloAdBrandName}
-                                onChange={e => setYoloAdBrandName(e.target.value)}
-                                placeholder="Brand name"
-                                className="w-full bg-sf-dark-800 border border-sf-dark-600 rounded px-2 py-1.5 text-xs text-sf-text-primary focus:outline-none focus:border-sf-accent"
-                              />
-                              <input
-                                type="text"
-                                value={yoloAdProductName}
-                                onChange={e => setYoloAdProductName(e.target.value)}
-                                placeholder="Product name"
-                                className="w-full bg-sf-dark-800 border border-sf-dark-600 rounded px-2 py-1.5 text-xs text-sf-text-primary focus:outline-none focus:border-sf-accent"
-                              />
-                              <input
-                                type="text"
-                                value={yoloAdColorPalette}
-                                onChange={e => setYoloAdColorPalette(e.target.value)}
-                                placeholder="Color palette (e.g. coral, cream, teal)"
-                                className="w-full bg-sf-dark-800 border border-sf-dark-600 rounded px-2 py-1.5 text-xs text-sf-text-primary focus:outline-none focus:border-sf-accent"
-                              />
-                              <textarea
-                                value={yoloAdLogoConstraints}
-                                onChange={e => setYoloAdLogoConstraints(e.target.value)}
-                                rows={2}
-                                placeholder="Logo/text constraints, claims, disclaimer rules..."
-                                className="w-full bg-sf-dark-800 border border-sf-dark-600 rounded px-2 py-1.5 text-xs text-sf-text-primary focus:outline-none focus:border-sf-accent resize-y"
-                              />
-                            </div>
-                          </div>
-
-                          <div className="h-full p-3 rounded-lg bg-sf-dark-800/45 border border-sf-dark-700">
-                            <div className="text-[10px] text-sf-text-muted uppercase tracking-wider">Talent / Voice</div>
-                            <p className="mt-1 text-[10px] text-sf-text-muted">
-                              Spokesperson and testimonial shots can use this voiceover with the audio-conditioned LTX route.
-                            </p>
-                            <div className="mt-2 grid grid-cols-1 gap-2">
-                              <input
-                                type="text"
-                                value={yoloAdSpokespersonRole}
-                                onChange={e => setYoloAdSpokespersonRole(e.target.value)}
-                                placeholder="Role (e.g. founder, customer, hand model)"
-                                className="w-full bg-sf-dark-800 border border-sf-dark-600 rounded px-2 py-1.5 text-xs text-sf-text-primary focus:outline-none focus:border-sf-accent"
-                              />
-                              <input
-                                type="text"
-                                value={yoloAdWardrobeNotes}
-                                onChange={e => setYoloAdWardrobeNotes(e.target.value)}
-                                placeholder="Wardrobe / identity notes"
-                                className="w-full bg-sf-dark-800 border border-sf-dark-600 rounded px-2 py-1.5 text-xs text-sf-text-primary focus:outline-none focus:border-sf-accent"
-                              />
-                              <select
-                                value={yoloAdVoiceoverAssetId || ''}
-                                onChange={e => setYoloAdVoiceoverAssetId(e.target.value || null)}
-                                className="w-full bg-sf-dark-800 border border-sf-dark-600 rounded px-2 py-1.5 text-xs text-sf-text-primary focus:outline-none focus:border-sf-accent"
-                              >
-                                <option value="">Voiceover/dialogue audio (none)</option>
-                                {assets.filter((asset) => asset?.type === 'audio').map((asset) => (
-                                  <option key={`ad-voiceover-${asset.id}`} value={asset.id}>{asset.name}</option>
-                                ))}
-                              </select>
-                              {yoloAdVoiceoverAsset && (
-                                <div className="text-[10px] text-emerald-400">
-                                  Voiceover selected: {yoloAdVoiceoverAsset.name}
-                                </div>
-                              )}
-                            </div>
-                          </div>
-
-                          <div className="h-full p-3 rounded-lg bg-sf-dark-800/45 border border-sf-dark-700">
-                            <div className="text-[10px] text-sf-text-muted uppercase tracking-wider">Format / Platform</div>
-                            <p className="mt-1 text-[10px] text-sf-text-muted">
-                              Choose the commercial pattern and delivery shape before building the script.
-                            </p>
-                            <div className="mt-2 grid grid-cols-1 gap-2">
-                              <select
-                                value={yoloAdFormatPreset}
-                                onChange={e => handleAdFormatPresetChange(e.target.value)}
-                                className="w-full bg-sf-dark-800 border border-sf-dark-600 rounded px-2 py-1.5 text-xs text-sf-text-primary focus:outline-none focus:border-sf-accent"
-                              >
-                                {YOLO_AD_FORMAT_PRESETS.map((preset) => (
-                                  <option key={`ad-format-${preset.id}`} value={preset.id}>{preset.label}</option>
-                                ))}
-                              </select>
-                              <div className="text-[10px] text-sf-text-muted">
-                                {yoloSelectedAdFormatPreset?.description || ''}
-                              </div>
-                              <select
-                                value={yoloAdPlatformPreset}
-                                onChange={e => handleAdPlatformPresetChange(e.target.value)}
-                                className="w-full bg-sf-dark-800 border border-sf-dark-600 rounded px-2 py-1.5 text-xs text-sf-text-primary focus:outline-none focus:border-sf-accent"
-                              >
-                                {YOLO_AD_PLATFORM_PRESETS.map((preset) => (
-                                  <option key={`ad-platform-${preset.id}`} value={preset.id}>{preset.label}</option>
-                                ))}
-                              </select>
-                              <div className="flex flex-wrap gap-1">
-                                {(yoloSelectedAdPlatformPreset?.durationPresets || [6, 15, 30, 60]).map((seconds) => (
-                                  <button
-                                    key={`ad-duration-preset-${seconds}`}
-                                    type="button"
-                                    onClick={() => setYoloTargetDuration(seconds)}
-                                    className={`rounded px-2 py-1 text-[10px] transition-colors ${
-                                      yoloTargetDuration === seconds
-                                        ? 'bg-sf-accent text-white'
-                                        : 'border border-sf-dark-600 text-sf-text-muted hover:text-sf-text-primary hover:border-sf-dark-500'
-                                    }`}
-                                  >
-                                    {seconds}s
-                                  </button>
-                                ))}
-                              </div>
-                            </div>
-                          </div>
-                        </div>
-
-                        <div className="grid grid-cols-1 md:grid-cols-2 gap-3 items-stretch">
-                          <div className="h-full p-3 rounded-lg bg-sf-dark-800/45 border border-sf-dark-700">
-                            <div className="text-[10px] text-sf-text-muted uppercase tracking-wider">Structure</div>
-                            <p className="mt-1 text-[10px] text-sf-text-muted">
-                              Set ad length and shot density first.
-                            </p>
-                            <div className="mt-2 grid grid-cols-2 gap-3">
-                              <div>
-                                <label className="text-[10px] text-sf-text-muted uppercase tracking-wider">Target Duration (s)</label>
-                                <input
-                                  type="number"
-                                  min={5}
-                                  max={300}
-                                  value={yoloTargetDuration}
-                                  onChange={e => setYoloTargetDuration(Number(e.target.value) || 5)}
-                                  className="mt-1 w-full bg-sf-dark-800 border border-sf-dark-600 rounded px-2 py-1 text-xs text-sf-text-primary"
-                                />
-                              </div>
-                              <div>
-                                <label className="text-[10px] text-sf-text-muted uppercase tracking-wider">Shots Per Scene</label>
-                                <input
-                                  type="number"
-                                  min={1}
-                                  max={12}
-                                  value={yoloShotsPerScene}
-                                  onChange={e => setYoloShotsPerScene(Number(e.target.value) || 1)}
-                                  className="mt-1 w-full bg-sf-dark-800 border border-sf-dark-600 rounded px-2 py-1 text-xs text-sf-text-primary"
-                                />
-                              </div>
-                              <div>
-                                <label className="text-[10px] text-sf-text-muted uppercase tracking-wider">Angles Per Shot</label>
-                                <input
-                                  type="number"
-                                  min={1}
-                                  max={8}
-                                  value={yoloAnglesPerShot}
-                                  onChange={e => setYoloAnglesPerShot(Number(e.target.value) || 1)}
-                                  className="mt-1 w-full bg-sf-dark-800 border border-sf-dark-600 rounded px-2 py-1 text-xs text-sf-text-primary"
-                                />
-                              </div>
-                              <div>
-                                <label className="text-[10px] text-sf-text-muted uppercase tracking-wider">Takes Per Angle</label>
-                                <input
-                                  type="number"
-                                  min={1}
-                                  max={4}
-                                  value={yoloTakesPerAngle}
-                                  onChange={e => setYoloTakesPerAngle(Number(e.target.value) || 1)}
-                                  className="mt-1 w-full bg-sf-dark-800 border border-sf-dark-600 rounded px-2 py-1 text-xs text-sf-text-primary"
-                                />
-                              </div>
-                            </div>
-                          </div>
-
-                          <div className="h-full p-3 rounded-lg bg-sf-dark-800/45 border border-sf-dark-700">
-                            <div className="text-[10px] text-sf-text-muted uppercase tracking-wider">Quality</div>
-                            <p className="mt-1 text-[10px] text-sf-text-muted">
-                              Choose speed versus fidelity.
-                            </p>
-                            <div className="mt-2 grid grid-cols-1 gap-2 lg:grid-cols-2">
-                              <div className="rounded-lg border border-sf-dark-700 bg-sf-dark-800/35 px-2 py-1.5">
-                                <div className="text-[10px] uppercase tracking-wider text-sf-text-muted">Keyframes (Images)</div>
-                                <div className="mt-1 grid grid-cols-2 gap-1 rounded border border-sf-dark-700 bg-sf-dark-900/40 p-0.5">
-                                  {yoloAdRuntimeOptions.map((runtimeOption) => {
-                                    const isSelected = yoloStoryboardProfileRuntime === runtimeOption.id
-                                    return (
-                                      <button
-                                        key={`storyboard-${runtimeOption.id}`}
-                                        type="button"
-                                        onClick={() => setYoloAdStoryboardSource(runtimeOption.id)}
-                                        className={`rounded px-2 py-1 text-[10px] transition-colors ${
-                                          isSelected
-                                            ? 'bg-sf-accent text-white'
-                                            : 'text-sf-text-muted hover:text-sf-text-primary hover:bg-sf-dark-800'
-                                        }`}
-                                      >
-                                        {runtimeOption.label}
-                                      </button>
-                                    )
-                                  })}
-                                </div>
-                                {yoloStoryboardUsesCloudTier ? (
-                                  <>
-                                    <div className="mt-1 text-[10px] text-sf-text-muted uppercase tracking-wider">Cloud Tier</div>
-                                    <div className="mt-0.5 grid grid-cols-2 gap-1">
-                                      {yoloStoryboardTierOptions.map((tierOption) => {
-                                        const isSelectedTier = yoloNormalizedAdStoryboardTier === tierOption.id
-                                        return (
-                                          <button
-                                            key={`storyboard-tier-${tierOption.id}`}
-                                            type="button"
-                                            onClick={() => setYoloAdStoryboardTier(tierOption.id)}
-                                            className={`rounded px-2 py-1 text-[10px] transition-colors ${
-                                              isSelectedTier
-                                                ? 'bg-sf-accent text-white'
-                                                : 'border border-sf-dark-600 text-sf-text-muted hover:text-sf-text-primary hover:border-sf-dark-500'
-                                            }`}
-                                          >
-                                            {tierOption.label}
-                                          </button>
-                                        )
-                                      })}
-                                    </div>
-                                    <div className="mt-1 text-[10px] text-sf-text-muted">
-                                      Workflow: <span className="text-sf-text-secondary">{yoloSelectedAdStageRouting?.imageLabel || getWorkflowDisplayLabel(yoloStoryboardWorkflowId)}</span>
-                                    </div>
-                                  </>
-                                ) : (
-                                  <div className="mt-1 text-[10px] text-sf-text-muted">
-                                    Local workflow: <span className="text-sf-text-secondary">{yoloSelectedAdStageRouting?.imageLabel || getWorkflowDisplayLabel(yoloStoryboardWorkflowId)}</span>
-                                  </div>
-                                )}
-                              </div>
-
-                              <div className="rounded-lg border border-sf-dark-700 bg-sf-dark-800/35 px-2 py-1.5">
-                                <div className="text-[10px] uppercase tracking-wider text-sf-text-muted">Video</div>
-                                <div className="mt-1 grid grid-cols-2 gap-1 rounded border border-sf-dark-700 bg-sf-dark-900/40 p-0.5">
-                                  {yoloAdRuntimeOptions.map((runtimeOption) => {
-                                    const isSelected = yoloVideoProfileRuntime === runtimeOption.id
-                                    return (
-                                      <button
-                                        key={`video-${runtimeOption.id}`}
-                                        type="button"
-                                        onClick={() => setYoloAdVideoSource(runtimeOption.id)}
-                                        className={`rounded px-2 py-1 text-[10px] transition-colors ${
-                                          isSelected
-                                            ? 'bg-sf-accent text-white'
-                                            : 'text-sf-text-muted hover:text-sf-text-primary hover:bg-sf-dark-800'
-                                        }`}
-                                      >
-                                        {runtimeOption.label}
-                                      </button>
-                                    )
-                                  })}
-                                </div>
-                                {yoloVideoUsesCloudTier ? (
-                                  <>
-                                    <div className="mt-1 text-[10px] text-sf-text-muted uppercase tracking-wider">Cloud Tier</div>
-                                    <div className="mt-0.5 grid grid-cols-2 gap-1">
-                                      {yoloVideoTierOptions.map((tierOption) => {
-                                        const isSelectedTier = yoloNormalizedAdVideoTier === tierOption.id
-                                        return (
-                                          <button
-                                            key={`video-tier-${tierOption.id}`}
-                                            type="button"
-                                            onClick={() => setYoloAdVideoTier(tierOption.id)}
-                                            className={`rounded px-2 py-1 text-[10px] transition-colors ${
-                                              isSelectedTier
-                                                ? 'bg-sf-accent text-white'
-                                                : 'border border-sf-dark-600 text-sf-text-muted hover:text-sf-text-primary hover:border-sf-dark-500'
-                                            }`}
-                                          >
-                                            {tierOption.label}
-                                          </button>
-                                        )
-                                      })}
-                                    </div>
-                                    <div className="mt-1 text-[10px] text-sf-text-muted">
-                                      Workflow: <span className="text-sf-text-secondary">{yoloSelectedAdStageRouting?.videoLabel || getWorkflowDisplayLabel(yoloDefaultVideoWorkflowId)}</span>
-                                    </div>
-                                  </>
-                                ) : (
-                                  <div className="mt-2 rounded-lg border border-sf-dark-700 bg-sf-dark-900/40 p-2">
-                                    <div className="text-[10px] text-sf-text-muted uppercase tracking-wider">Local Video Model</div>
-                                    <div className="mt-1 grid grid-cols-2 gap-1">
-                                      {YOLO_AD_LOCAL_VIDEO_WORKFLOW_OPTIONS.map((option) => {
-                                        const isSelected = yoloAdLocalVideoWorkflowId === option.id
-                                        return (
-                                          <button
-                                            key={`ad-local-video-${option.id}`}
-                                            type="button"
-                                            onClick={() => setYoloAdLocalVideoWorkflowId(option.id)}
-                                            title={option.description}
-                                            className={`rounded px-2 py-1 text-[10px] transition-colors ${
-                                              isSelected
-                                                ? 'bg-sf-accent text-white'
-                                                : 'border border-sf-dark-600 text-sf-text-muted hover:text-sf-text-primary hover:border-sf-dark-500'
-                                            }`}
-                                          >
-                                            {option.label}
-                                          </button>
-                                        )
-                                      })}
-                                    </div>
-                                    <div className="mt-1 text-[10px] text-sf-text-muted">
-                                      {yoloAdSelectedLocalVideoWorkflow?.description || ''}
-                                    </div>
-                                    <div className="mt-1 text-[10px] text-sf-text-muted">
-                                      Current: <span className="text-sf-text-secondary">{yoloSelectedAdStageRouting?.videoLabel || getWorkflowDisplayLabel(yoloDefaultVideoWorkflowId)}</span>
-                                    </div>
-                                  </div>
-                                )}
-                                <div className="mt-2">
-                                  <label className="text-[10px] text-sf-text-muted uppercase tracking-wider">FPS</label>
-                                  <select
-                                    value={yoloVideoFps}
-                                    onChange={e => setYoloVideoFps(Number(e.target.value) || 24)}
-                                    className="mt-1 w-full bg-sf-dark-800 border border-sf-dark-600 rounded px-2 py-1 text-xs text-sf-text-primary"
-                                  >
-                                    {DIRECTOR_VIDEO_FPS_OPTIONS.map((fpsOption) => (
-                                      <option key={`director-video-fps-${fpsOption}`} value={fpsOption}>
-                                        {fpsOption} fps
-                                      </option>
-                                    ))}
-                                  </select>
-                                  <div className="mt-1 text-[10px] text-sf-text-muted">
-                                    {yoloSelectedVideoWorkflowSupportsCustomFps
-                                      ? 'Applied to local renders (LTX 2.3 / WAN 2.2) in Director Mode.'
-                                      : 'Cloud video providers may use their own output FPS and ignore this setting.'}
-                                  </div>
-                                </div>
-                              </div>
-                            </div>
-
-                          </div>
-                        </div>
-
-                        <div className="p-3 rounded-lg bg-sf-dark-800/70 border border-sf-dark-700">
-                          <label className="text-[10px] text-sf-text-muted uppercase tracking-wider">Set References (optional)</label>
-                          <p className="mt-1 text-[10px] text-sf-text-muted">
-                            Add a product image and/or model image to keep ad identity consistent across keyframe shots.
-                          </p>
-                          <div className="mt-2 grid grid-cols-2 gap-2">
-                            <select
-                              value={yoloAdProductAssetId || ''}
-                              onChange={e => setYoloAdProductAssetId(e.target.value || null)}
-                              className="w-full bg-sf-dark-800 border border-sf-dark-600 rounded px-2 py-1.5 text-xs text-sf-text-primary focus:outline-none focus:border-sf-accent"
-                            >
-                              <option value="">Product image (none)</option>
-                              {assets.filter((asset) => asset.type === 'image').map((asset) => (
-                                <option key={asset.id} value={asset.id}>{asset.name}</option>
-                              ))}
-                            </select>
-                            <select
-                              value={yoloAdModelAssetId || ''}
-                              onChange={e => setYoloAdModelAssetId(e.target.value || null)}
-                              className="w-full bg-sf-dark-800 border border-sf-dark-600 rounded px-2 py-1.5 text-xs text-sf-text-primary focus:outline-none focus:border-sf-accent"
-                            >
-                              <option value="">Model image (none)</option>
-                              {assets.filter((asset) => asset.type === 'image').map((asset) => (
-                                <option key={asset.id} value={asset.id}>{asset.name}</option>
-                              ))}
-                            </select>
-                          </div>
-                          <div className="mt-2">
-                            <label className="text-[10px] text-sf-text-muted uppercase tracking-wider">Consistency Strength</label>
-                            <select
-                              value={yoloAdConsistency}
-                              onChange={e => setYoloAdConsistency(e.target.value)}
-                              className="mt-1 w-full bg-sf-dark-800 border border-sf-dark-600 rounded px-2 py-1 text-xs text-sf-text-primary"
-                            >
-                              {Object.entries(YOLO_AD_REFERENCE_CONSISTENCY_OPTIONS).map(([value, label]) => (
-                                <option key={value} value={value}>{label}</option>
-                              ))}
-                            </select>
-                            {yoloAdHasReferenceAnchors && !yoloStoryboardSupportsReferenceAnchors && (
-                              <div className="mt-1 text-[10px] text-yellow-400">
-                                The selected keyframe workflow does not support product/model anchors.
-                              </div>
-                            )}
-                          </div>
-                        </div>
-                      </>
-                    )}
-
-                    {directorSubTab === 'setup' && (
-                  <>
-                    <div className="rounded-lg border border-sf-dark-700 bg-sf-dark-800/50 p-2.5">
-                      <div className="flex items-center justify-between gap-2">
-                        <div className="text-[10px] uppercase tracking-wider text-sf-text-muted">{DIRECTOR_MODE_BETA_LABEL} dependencies</div>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            void runYoloDependencySnapshotCheck()
-                          }}
-                          disabled={!isConnected || yoloDependencyPanel.status === 'checking' || yoloDependencyCheckInProgress}
-                          className={`inline-flex items-center gap-1 px-2 py-1 rounded text-[10px] border transition-colors ${
-                            !isConnected || yoloDependencyPanel.status === 'checking' || yoloDependencyCheckInProgress
-                              ? 'border-sf-dark-600 text-sf-text-muted cursor-not-allowed'
-                              : 'border-sf-dark-500 text-sf-text-secondary hover:text-sf-text-primary hover:border-sf-dark-400'
-                          }`}
-                        >
-                          <RefreshCw className={`w-3 h-3 ${
-                            yoloDependencyPanel.status === 'checking' || yoloDependencyCheckInProgress ? 'animate-spin' : ''
-                          }`} />
-                          Re-check
-                        </button>
-                      </div>
-
-                      {yoloDependencyPanel.status === 'offline' && (
-                        <div className="mt-2 text-[10px] text-yellow-400">ComfyUI is offline. Start ComfyUI to verify dependencies.</div>
-                      )}
-                      {yoloDependencyPanel.status === 'checking' && (
-                        <div className="mt-2 text-[10px] text-yellow-400">Checking storyboard/video workflow dependencies...</div>
-                      )}
-                      {yoloDependencyPanel.status === 'error' && (
-                        <div className="mt-2 text-[10px] text-sf-error">
-                          Dependency check failed{yoloDependencyPanel.error ? ` (${yoloDependencyPanel.error})` : ''}.
-                        </div>
-                      )}
-
-                      <div className="mt-2 space-y-1.5">
-                        {yoloDependencyWorkflowIds.map((workflow) => {
-                          const result = yoloDependencyPanel.byWorkflow?.[workflow]
-                          const isMissing = Boolean(result?.hasPack && result?.hasBlockingIssues)
-                          const rowStatus = !result
-                            ? (yoloDependencyPanel.status === 'checking' ? 'Checking...' : 'Not checked')
-                            : result.status === 'error'
-                              ? 'Check failed'
-                              : result.status === 'no-pack' || !result.hasPack
-                                ? 'No manifest'
-                                : isMissing
-                                  ? 'Missing required'
-                                  : result.status === 'partial'
-                                    ? 'Partially verified'
-                                    : 'Ready'
-                          const rowToneClass = isMissing
-                            ? 'text-sf-error'
-                            : result?.status === 'partial'
-                              ? 'text-yellow-400'
-                              : result?.status === 'ready'
-                                ? 'text-green-400'
-                                : 'text-sf-text-muted'
-
-                          return (
-                            <details key={workflow} open={isMissing} className="rounded border border-sf-dark-700 bg-sf-dark-900/50 px-2 py-1">
-                              <summary className="cursor-pointer list-none flex items-center justify-between gap-2 text-[10px]">
-                                <span className="text-sf-text-secondary truncate">{getWorkflowDisplayLabel(workflow)}</span>
-                                <span className={rowToneClass}>{rowStatus}</span>
-                              </summary>
-
-                              {result && (
-                                <div className="mt-1.5 space-y-1 text-[10px]">
-                                  {result.missingNodes?.length > 0 && (
-                                    <div>
-                                      <div className="text-sf-text-muted mb-0.5">Missing nodes</div>
-                                      <div className="space-y-0.5">
-                                        {result.missingNodes.map((node) => (
-                                          <div key={node.classType} className="text-sf-error break-all">{node.classType}</div>
-                                        ))}
-                                      </div>
-                                    </div>
-                                  )}
-
-                                  {result.missingModels?.length > 0 && (
-                                    <div>
-                                      <div className="text-sf-text-muted mb-0.5">Missing models</div>
-                                      <div className="space-y-0.5">
-                                        {result.missingModels.map((model) => (
-                                          <div key={`${model.classType}:${model.inputKey}:${model.filename}`} className="text-sf-error break-all">
-                                            {model.filename}
-                                            {model.targetSubdir ? (
-                                              <span className="text-sf-text-muted">{` -> ComfyUI/models/${model.targetSubdir}`}</span>
-                                            ) : null}
-                                          </div>
-                                        ))}
-                                      </div>
-                                    </div>
-                                  )}
-
-                                  {result.missingAuth && (
-                                    <div className="flex items-center justify-between gap-2 rounded border border-yellow-400/30 bg-yellow-400/5 px-2 py-1.5">
-                                      <div className="flex items-center gap-1.5 text-yellow-300">
-                                        <KeyRound className="h-3 w-3" />
-                                        <span>Cloud API key needed</span>
-                                      </div>
-                                      <button
-                                        type="button"
-                                        onClick={(event) => { event.stopPropagation(); setApiKeyDialogOpen(true) }}
-                                        className="rounded bg-sf-accent px-2 py-0.5 text-[10px] font-medium text-white transition-colors hover:bg-sf-accent/90"
-                                      >
-                                        Set up key
-                                      </button>
-                                    </div>
-                                  )}
-
-                                  {result.hasPriceMetadata && (
-                                    <div>
-                                      <div className="text-sf-text-muted mb-0.5">Price metadata</div>
-                                      {result.estimatedCredits ? (
-                                        <div className="text-amber-300">
-                                          Estimated per run: {formatCreditsRange(result.estimatedCredits, 1)}
-                                        </div>
-                                      ) : (
-                                        <div className="text-yellow-400">
-                                          Price badge found, but numeric credits could not be parsed.
-                                        </div>
-                                      )}
-                                      {result.badgeSummaries?.slice(0, 2).map((entry, idx) => (
-                                        <div key={`${entry.classType}:${idx}`} className="text-sf-text-muted break-all">
-                                          {entry.classType}: {entry.text}
-                                        </div>
-                                      ))}
-                                    </div>
-                                  )}
-
-                                  {result.unresolvedModels?.length > 0 && result.status !== 'missing' && (
-                                    <div className="text-yellow-400">
-                                      {result.unresolvedModels.length} model check(s) could not be auto-verified.
-                                    </div>
-                                  )}
-                                </div>
-                              )}
-                            </details>
-                          )
-                        })}
-                      </div>
-                    </div>
-
-                    <div className="rounded-lg border border-sf-dark-700 bg-sf-dark-800/50 p-2.5">
-                      <div className="flex items-center justify-between gap-2">
-                        <div className="text-[10px] uppercase tracking-wider text-sf-text-muted">Cloud credits (estimate)</div>
-                      </div>
-
-                      <div className="mt-2 text-[10px] text-sf-text-secondary space-y-1.5">
-                        {yoloCloudCreditRows.map((row) => {
-                          const runCountLabel = `${Math.max(0, Number(row.runCount) || 0)} run${Math.max(0, Number(row.runCount) || 0) === 1 ? '' : 's'}`
-                          const lineLabel = `${row.stageLabel} (${row.workflowLabel})`
-                          if (!row.isCloud) {
-                            return (
-                              <div key={row.id} className="flex items-center justify-between gap-2">
-                                <span className="truncate">{lineLabel}</span>
-                                <span className="text-sf-text-muted">Local (no credits)</span>
-                              </div>
-                            )
-                          }
-                          if (row.estimatedCredits) {
-                            return (
-                              <div key={row.id} className="space-y-0.5">
-                                <div className="flex items-center justify-between gap-2">
-                                  <span className="truncate">{lineLabel}</span>
-                                  <span className="flex items-center gap-1 text-amber-300 whitespace-nowrap">
-                                    <span>
-                                      {formatCreditsRange(row.estimatedCredits, 1)} / run
-                                      <span className="text-sf-text-muted"> ({formatUsdRangeFromCredits(row.estimatedCredits, 1)} / run)</span>
-                                    </span>
-                                    {row.hasPriceMetadata && (
-                                      <span className="text-yellow-400">(dynamic pricing)</span>
-                                    )}
-                                  </span>
-                                </div>
-                                <div className="text-sf-text-muted">
-                                  Plan ({runCountLabel}): {formatCreditsRange(row.estimatedCredits, row.runCount)} ({formatUsdRangeFromCredits(row.estimatedCredits, row.runCount)})
-                                </div>
-                              </div>
-                            )
-                          }
-                          return (
-                            <div key={row.id} className="flex items-center justify-between gap-2">
-                              <span className="truncate">{lineLabel}</span>
-                              <span className="text-yellow-400">
-                                {row.hasPriceMetadata ? 'Dynamic pricing (estimate unavailable)' : 'No credit metadata'}
-                              </span>
-                            </div>
-                          )
-                        })}
-
-                        {yoloCloudCreditProjection.hasAnyCloudRows ? (
-                          <div className="pt-1.5 border-t border-sf-dark-700">
-                            <div className="flex items-center justify-between gap-2">
-                              <span className="text-sf-text-muted">Projected cloud total (current plan)</span>
-                              <span className="text-amber-300">
-                                {yoloCloudCreditProjection.hasKnownCloudEstimates
-                                  ? (
-                                    yoloCloudCreditProjection.hasUnknownCloudEstimates
-                                      ? `${formatCreditsRange({ min: yoloCloudCreditProjection.minTotal, max: yoloCloudCreditProjection.maxTotal }, 1)} (${formatUsdRangeFromCredits({ min: yoloCloudCreditProjection.minTotal, max: yoloCloudCreditProjection.maxTotal }, 1)}) + unknown`
-                                      : `${formatCreditsRange({ min: yoloCloudCreditProjection.minTotal, max: yoloCloudCreditProjection.maxTotal }, 1)} (${formatUsdRangeFromCredits({ min: yoloCloudCreditProjection.minTotal, max: yoloCloudCreditProjection.maxTotal }, 1)})`
-                                  )
-                                  : 'Unknown'}
-                              </span>
-                            </div>
-                            {yoloCloudCreditProjection.hasUnknownCloudEstimates && (
-                              <div className="mt-0.5 text-yellow-400">
-                                Some selected cloud workflows have unknown credit estimates.
-                              </div>
-                            )}
-                          </div>
-                        ) : (
-                          <div className="pt-1.5 border-t border-sf-dark-700 text-sf-text-muted">
-                            No cloud workflows selected.
-                          </div>
-                        )}
-                      </div>
-
-                      <div className="mt-2 text-[9px] text-sf-text-muted">
-                        Estimates are derived from workflow node price metadata when available. USD values use 211 credits = $1. Final billing can vary by runtime provider settings.
-                      </div>
-                    </div>
-
-                    <button
-                      type="button"
-                      onClick={() => setDirectorSubTab('plan-script')}
-                      className="w-full px-3 py-2 rounded-lg bg-sf-accent hover:bg-sf-accent-hover text-white text-xs"
-                    >
-                      Next: Script
-                    </button>
-                  </>
-                )}
-
-                    {directorSubTab === 'plan-script' && (
-                  <>
-                    <div className="grid grid-cols-1 gap-2">
-                      <button
-                        type="button"
-                        onClick={handleBuildActiveYoloPlan}
-                        className="px-3 py-2 rounded-lg bg-sf-accent hover:bg-sf-accent-hover text-white text-xs"
-                      >
-                        {(() => {
-                          const isAltActive = isYoloMusicMode && !yoloMusicIsMasterActive
-                          const verb = yoloActivePlanIsStale ? 'Rebuild' : 'Build'
-                          if (isAltActive) {
-                            const passName = getMusicVideoPassDisplayName(yoloMusicActiveAltScript.passType)
-                            return `${verb} Plan — ${passName}${yoloMusicActiveAltScript.label ? `: ${yoloMusicActiveAltScript.label}` : ''}`
-                          }
-                          return `${verb} Plan`
-                        })()}
-                      </button>
-                      <div className="text-[10px] text-sf-text-muted">
-                        {(() => {
-                          const isAltActive = isYoloMusicMode && !yoloMusicIsMasterActive
-                          if (yoloActivePlanIsStale) {
-                            return isAltActive
-                              ? 'This alt pass\u2019s script or the shared settings changed since the last build. Rebuild to refresh its shots.'
-                              : 'Your script or reference settings changed since the last build. Rebuild the plan to refresh all keyframe and video prompts.'
-                          }
-                          return isAltActive
-                            ? 'Each alt pass keeps its own plan. Build it, then continue into Storyboard / Keyframes / Videos to generate just this pass.'
-                            : 'Build plan, then continue through Keyframes and Videos for batch generation.'
-                        })()}
-                      </div>
-                    </div>
-
-                  </>
-                )}
-
-                    {(isYoloStillsStep || isYoloVideoStep) && (
-                  yoloCanEditScenes ? (
-                  <div className="space-y-3">
-                    {yoloDependencyCheckInProgress && (
-                      <div className="text-[10px] text-yellow-400">Checking {DIRECTOR_MODE_BETA_LABEL} workflow dependencies...</div>
-                    )}
-
-                    {isYoloMusicMode && (() => {
-                      // Active-pass banner — always visible on the Keyframes/Videos
-                      // steps so the user never has to guess which pass they're
-                      // editing. Renders the full pass switcher (Master + every
-                      // alt) so the user can pivot between any pass without
-                      // bouncing back to the Script step first.
-                      //
-                      // The banner also flips border/tone between neutral
-                      // (master) and accent (alt) so a quick glance confirms
-                      // whether the current view is the backbone performance or
-                      // an editorial alt pass.
-                      const isAltActive = !yoloMusicIsMasterActive
-                      const tone = isAltActive
-                        ? 'border-sf-accent/60 bg-sf-accent/10'
-                        : 'border-sf-dark-700 bg-sf-dark-800/60'
-                      return (
-                        <div className={`rounded-lg border ${tone} px-3 py-2`}>
-                          <div className="flex items-center justify-between gap-3 flex-wrap">
-                            <div className="flex items-center gap-2 min-w-0 flex-1">
-                              <span className="text-[10px] uppercase tracking-wider text-sf-text-muted whitespace-nowrap">
-                                Editing pass:
-                              </span>
-                              {renderPassTabStrip('compact')}
-                            </div>
-                            <button
-                              type="button"
-                              onClick={() => setDirectorSubTab('plan-script')}
-                              className="text-[10px] px-2 py-1 rounded bg-sf-dark-700 hover:bg-sf-dark-600 text-sf-text-secondary hover:text-sf-text-primary flex-shrink-0"
-                              title="Jump to the Script step for the active pass"
-                            >
-                              Edit script
-                            </button>
-                          </div>
-                        </div>
-                      )
-                    })()}
-
-                    <div className="p-3 rounded-lg bg-sf-dark-800/70 border border-sf-dark-700 text-xs text-sf-text-secondary">
-                      <div className="font-medium text-sf-text-primary mb-1">{yoloModeLabel} Plan Status</div>
-                      <div>Scenes: {yoloSceneCount}</div>
-                      <div>Planned variants: {yoloVariants.length}</div>
-                      <div>Queue variants: {yoloQueueVariants.length}</div>
-                      <div>Keyframes ready: {yoloStoryboardReadyCount} / {yoloQueueVariants.length}</div>
-                      {yoloActivePlanIsStale && (
-                        <div className="mt-1 text-yellow-300">Plan is stale. Rebuild before creating keyframes or videos.</div>
-                      )}
-                    </div>
-                    <div className="text-[10px] text-yellow-300/90 leading-relaxed">
-                      Tip: Scene text is reference-only. Refine the keyframe prompt, motion prompt, camera direction, camera preset, duration, and takes before creating keyframes or videos.
-                    </div>
-
-                  <div className="grid grid-cols-[220px_minmax(0,1fr)] gap-4">
-                    <div className="rounded-lg border border-sf-dark-700 bg-sf-dark-800/40 p-3 h-fit sticky top-2">
-                      <div className="text-[10px] text-sf-text-muted uppercase tracking-wider">Scene Navigator</div>
-                      <div className="mt-2 space-y-1 max-h-[70vh] overflow-y-auto pr-1">
-                        {yoloActivePlan.map((scene) => {
-                          const stats = yoloSceneStats.get(scene.id) || { shotCount: 0, variantCount: 0, readyCount: 0 }
-                          const isSelected = scene.id === selectedYoloSceneId
-                          return (
-                            <button
-                              key={scene.id}
-                              type="button"
-                              onClick={() => setSelectedYoloSceneId(scene.id)}
-                              className={`w-full text-left rounded border px-2 py-1.5 transition-colors ${
-                                isSelected
-                                  ? 'border-sf-accent bg-sf-accent/15 text-sf-accent'
-                                  : 'border-sf-dark-700 bg-sf-dark-900/70 text-sf-text-secondary hover:border-sf-dark-500'
-                              }`}
-                            >
-                              <div className="text-[11px] font-medium">{scene.id}</div>
-                              <div className="mt-0.5 text-[9px] opacity-80">
-                                Shots: {stats.shotCount}
-                              </div>
-                              <div className="text-[9px] opacity-80">
-                                Keyframes: {stats.readyCount}/{stats.variantCount}
-                              </div>
-                            </button>
-                          )
-                        })}
-                      </div>
-                    </div>
-
-                    <div className="space-y-3">
-                      {selectedYoloScene && (
-                        <div key={selectedYoloScene.id} className="p-3 rounded-lg border border-sf-dark-700 bg-sf-dark-800/40 space-y-2">
-                          <div className="flex items-center gap-2 min-w-0">
-                            <div className="text-xs font-semibold text-sf-text-primary">
-                              {selectedYoloScene.id}
-                              {selectedYoloSceneIndex >= 0 ? ` (${selectedYoloSceneIndex + 1}/${yoloActivePlan.length})` : ''}
-                            </div>
-                          </div>
-
-                          <div>
-                            <label className="text-[10px] text-sf-text-muted uppercase tracking-wider">Scene</label>
-                            <div className="mt-1 w-full bg-sf-dark-900 border border-sf-dark-700 rounded px-2 py-1 text-xs text-sf-text-secondary">
-                              {selectedYoloScene.contextText || selectedYoloScene.summary || selectedYoloScene.rawText || 'Scene details'}
-                            </div>
-                          </div>
-
-                          <div className="space-y-2">
-                            {(selectedYoloScene.shots || []).map((shot) => {
-                              const hasShotStoryboardFrame = yoloQueueVariants.some((variant) => (
-                                variant.sceneId === selectedYoloScene.id
-                                && variant.shotId === shot.id
-                                && yoloStoryboardAssetMap.has(variant.key)
-                              ))
-                              return (
-                              <div key={shot.id} className="rounded border border-sf-dark-700 bg-sf-dark-900/70 p-2 space-y-2">
-                                <div className="flex flex-wrap items-start justify-between gap-2">
-                                  <div className="flex items-center gap-2 min-w-0">
-                                    <div className="text-[11px] text-sf-text-primary">{shot.id}</div>
-                                  </div>
-                                  <div className="flex flex-wrap items-center justify-end gap-2">
-                                    {isYoloStillsStep && (
-                                      <button
-                                        type="button"
-                                        onClick={() => { void handleQueueYoloShotStoryboard(selectedYoloScene.id, shot.id) }}
-                                        disabled={yoloDependencyCheckInProgress}
-                                        className={`px-2 py-1 rounded text-[10px] whitespace-nowrap ${
-                                          yoloDependencyCheckInProgress
-                                            ? 'bg-sf-dark-700 text-sf-text-muted cursor-not-allowed'
-                                            : 'bg-sf-accent hover:bg-sf-accent-hover text-white'
-                                        }`}
-                                      >
-                                        Create Keyframe
-                                      </button>
-                                    )}
-                                    {isYoloVideoStep && (
-                                      <button
-                                        type="button"
-                                        onClick={() => { void handleQueueYoloShotVideo(selectedYoloScene.id, shot.id) }}
-                                        disabled={yoloDependencyCheckInProgress || !hasShotStoryboardFrame}
-                                        title={!hasShotStoryboardFrame ? 'Create this shot keyframe first' : ''}
-                                        className={`px-2 py-1 rounded text-[10px] whitespace-nowrap ${
-                                          yoloDependencyCheckInProgress || !hasShotStoryboardFrame
-                                            ? 'bg-sf-dark-700 text-sf-text-muted cursor-not-allowed'
-                                            : 'bg-sf-accent hover:bg-sf-accent-hover text-white'
-                                        }`}
-                                      >
-                                        {yoloSelectedVideoWorkflowIds.length > 1 ? 'Create Shot Video (A/B)' : 'Create Shot Video'}
-                                      </button>
-                                    )}
-                                  </div>
-                                </div>
-
-                                <div className="space-y-2">
-                                  <div>
-                                    <label className="text-[10px] text-sf-text-muted uppercase tracking-wider">Keyframe Prompt</label>
-                                    <input
-                                      type="text"
-                                      value={shot.imageBeat || shot.beat || ''}
-                                      onChange={e => handleYoloShotImageBeatChange(selectedYoloScene.id, shot.id, e.target.value)}
-                                      className="mt-1 w-full bg-sf-dark-800 border border-sf-dark-600 rounded px-2 py-1 text-xs text-sf-text-primary"
-                                    />
-                                  </div>
-                                  <div>
-                                    <label className="text-[10px] text-sf-text-muted uppercase tracking-wider">Motion Prompt</label>
-                                    <input
-                                      type="text"
-                                      value={shot.videoBeat || shot.beat || ''}
-                                      onChange={e => handleYoloShotVideoBeatChange(selectedYoloScene.id, shot.id, e.target.value)}
-                                      className="mt-1 w-full bg-sf-dark-800 border border-sf-dark-600 rounded px-2 py-1 text-xs text-sf-text-primary"
-                                    />
-                                  </div>
-                                  <div>
-                                    <label className="text-[10px] text-sf-text-muted uppercase tracking-wider">Camera Direction</label>
-                                    <input
-                                      type="text"
-                                      value={shot.cameraDirection || ''}
-                                      onChange={e => handleYoloShotCameraDirectionChange(selectedYoloScene.id, shot.id, e.target.value)}
-                                      className="mt-1 w-full bg-sf-dark-800 border border-sf-dark-600 rounded px-2 py-1 text-xs text-sf-text-primary"
-                                      placeholder="e.g. subtle push-in, locked close-up, gentle backward tracking"
-                                    />
-                                  </div>
-                                </div>
-
-                                <div>
-                                  <label className="text-[10px] text-sf-text-muted uppercase tracking-wider">Camera Setup Preset</label>
-                                  <select
-                                    value={shot.cameraPresetId || 'auto'}
-                                    onChange={e => handleYoloShotCameraPresetChange(selectedYoloScene.id, shot.id, e.target.value)}
-                                    className="mt-1 w-full bg-sf-dark-800 border border-sf-dark-600 rounded px-2 py-1 text-xs text-sf-text-primary"
-                                  >
-                                    {YOLO_CAMERA_PRESET_OPTIONS.map((preset) => (
-                                      <option key={preset.id} value={preset.id}>{preset.label}</option>
-                                    ))}
-                                  </select>
-                                  <div className="mt-1 text-[10px] text-sf-text-muted">
-                                    Active angles: {(shot.angles || []).join(', ')}
-                                  </div>
-                                </div>
-
-                                <div className="grid grid-cols-2 gap-2">
-                                  <div>
-                                    <label className="text-[10px] text-sf-text-muted uppercase tracking-wider">Duration (s)</label>
-                                    <input
-                                      type="number"
-                                      min={2}
-                                      max={5}
-                                      step={0.5}
-                                      value={shot.durationSeconds}
-                                      onChange={e => handleYoloShotDurationChange(selectedYoloScene.id, shot.id, e.target.value)}
-                                      className="mt-1 w-full bg-sf-dark-800 border border-sf-dark-600 rounded px-2 py-1 text-xs text-sf-text-primary"
-                                    />
-                                  </div>
-                                  <div>
-                                    <label className="text-[10px] text-sf-text-muted uppercase tracking-wider">Takes</label>
-                                    <input
-                                      type="number"
-                                      min={1}
-                                      max={4}
-                                      value={shot.takesPerAngle}
-                                      onChange={e => handleYoloShotTakesChange(selectedYoloScene.id, shot.id, e.target.value)}
-                                      className="mt-1 w-full bg-sf-dark-800 border border-sf-dark-600 rounded px-2 py-1 text-xs text-sf-text-primary"
-                                    />
-                                  </div>
-                                </div>
-                              </div>
-                              )
-                            })}
-                          </div>
-                        </div>
-                      )}
-                    </div>
-                  </div>
-                    <div className="rounded-lg border border-sf-dark-700 bg-sf-dark-800/50 p-3">
-                      <div className="text-[10px] uppercase tracking-wider text-sf-text-muted flex items-center gap-2">
-                        <span>
-                          {isYoloStillsStep ? 'Batch Create Keyframes (All Scenes & Shots)' : 'Batch Create Videos (All Scenes & Shots)'}
-                        </span>
-                        {isYoloMusicMode && yoloMusicActiveAltScript && (
-                          <span
-                            className="px-1.5 py-0.5 rounded bg-sf-dark-900 border border-sf-dark-600 text-[9px] tracking-wider text-sf-text-secondary normal-case"
-                            title={`Generating for alt pass: ${yoloMusicActiveAltScript.label}`}
-                          >
-                            For: {getMusicVideoPassBadge(yoloMusicActiveAltScript.passType)} · {yoloMusicActiveAltScript.label}
-                          </span>
-                        )}
-                        {isYoloMusicMode && !yoloMusicActiveAltScript && (
-                          <span className="px-1.5 py-0.5 rounded bg-sf-dark-900 border border-sf-dark-600 text-[9px] tracking-wider text-sf-text-secondary normal-case">
-                            For: Master Performance
-                          </span>
-                        )}
-                      </div>
-                      <div className="mt-1 text-[10px] text-sf-text-muted">
-                        {isYoloStillsStep
-                          ? (
-                            isYoloMusicMode
-                              ? `These actions run across the full plan of the ${yoloMusicActiveAltScript ? `"${yoloMusicActiveAltScript.label}" alt` : 'Master'} pass. Generated assets will be tagged with this pass.`
-                              : 'These actions run across the full plan, not just the selected shot.'
-                          )
-                          : `Keyframes ready: ${yoloStoryboardReadyCount}/${yoloQueueVariants.length}. Videos use keyframe images.`}
-                      </div>
-                      <div className={`mt-2 grid grid-cols-1 gap-2 ${isYoloStillsStep ? 'md:grid-cols-3' : 'md:grid-cols-2'}`}>
-                        {isYoloStillsStep ? (
-                          <>
-                            <button
-                              type="button"
-                              onClick={() => { void handleQueueYoloStoryboards() }}
-                              disabled={yoloDependencyCheckInProgress}
-                              title={yoloDependencyCheckInProgress
-                                ? 'Wait for dependency check to finish'
-                                : (isYoloMusicMode && yoloMusicActiveAltScript
-                                  ? `Generate keyframes for the "${yoloMusicActiveAltScript.label}" alt pass. Assets will be tagged with this pass.`
-                                  : (isYoloMusicMode
-                                    ? 'Generate keyframes for the Master Performance pass.'
-                                    : 'Queues still-image jobs for all shots in this plan'))}
-                              className={`px-3 py-2 rounded-lg text-xs ${
-                                yoloDependencyCheckInProgress
-                                  ? 'bg-sf-dark-700 text-sf-text-muted cursor-not-allowed'
-                                  : 'bg-sf-accent hover:bg-sf-accent-hover text-white'
-                              }`}
-                            >
-                              {isYoloMusicMode && yoloMusicActiveAltScript
-                                ? `Create Keyframes [${getMusicVideoPassBadge(yoloMusicActiveAltScript.passType)}]`
-                                : 'Create Keyframes'}
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => { void handleCreateStoryboardPdf() }}
-                              disabled={creatingStoryboardPdf || yoloStoryboardAssetMap.size === 0}
-                              className={`px-3 py-2 rounded-lg text-xs inline-flex items-center justify-center gap-1 ${
-                                creatingStoryboardPdf || yoloStoryboardAssetMap.size === 0
-                                  ? 'bg-sf-dark-700 text-sf-text-muted cursor-not-allowed'
-                                  : 'bg-sf-dark-700 hover:bg-sf-dark-600 text-sf-text-secondary'
-                              }`}
-                              title={yoloStoryboardAssetMap.size === 0 ? 'Generate keyframe images first' : 'Create a PDF from the latest keyframe images'}
-                            >
-                              {creatingStoryboardPdf && <Loader2 className="w-3 h-3 animate-spin" />}
-                              {creatingStoryboardPdf ? 'Creating PDF...' : 'Create Storyboard PDF'}
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => setDirectorSubTab('video-pass')}
-                              disabled={yoloStoryboardReadyCount === 0}
-                              title={yoloStoryboardReadyCount === 0 ? 'Create at least one keyframe first' : 'Continue to Videos step'}
-                              className={`px-3 py-2 rounded-lg text-xs ${
-                                yoloStoryboardReadyCount === 0
-                                  ? 'bg-sf-dark-700 text-sf-text-muted cursor-not-allowed'
-                                  : 'bg-sf-accent hover:bg-sf-accent-hover text-white'
-                              }`}
-                            >
-                              Next: Videos
-                            </button>
-                          </>
-                        ) : (
-                          <>
-                            <button
-                              type="button"
-                              onClick={() => setDirectorSubTab('scene-shot')}
-                              className="px-3 py-2 rounded-lg text-xs bg-sf-dark-700 hover:bg-sf-dark-600 text-sf-text-secondary"
-                            >
-                              Back: Keyframes
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => { void handleQueueYoloVideos() }}
-                              disabled={yoloDependencyCheckInProgress || yoloStoryboardReadyCount === 0}
-                              title={yoloDependencyCheckInProgress
-                                ? 'Wait for dependency check to finish'
-                                : yoloStoryboardReadyCount === 0
-                                  ? 'Create keyframes first'
-                                  : (isYoloMusicMode && yoloMusicActiveAltScript
-                                    ? `Generate videos for the "${yoloMusicActiveAltScript.label}" alt pass. Assets will be tagged with this pass.`
-                                    : (isYoloMusicMode
-                                      ? 'Generate videos for the Master Performance pass.'
-                                      : 'Queues video generation jobs for all shots in this plan'))}
-                              className={`px-3 py-2 rounded-lg text-xs ${
-                                yoloDependencyCheckInProgress || yoloStoryboardReadyCount === 0
-                                  ? 'bg-sf-dark-700 text-sf-text-muted cursor-not-allowed'
-                                  : 'bg-sf-accent hover:bg-sf-accent-hover text-white'
-                              }`}
-                            >
-                              {isYoloMusicMode && yoloMusicActiveAltScript
-                                ? `Create Videos [${getMusicVideoPassBadge(yoloMusicActiveAltScript.passType)}]`
-                                : 'Create Videos'}
-                            </button>
-                          </>
-                        )}
-                      </div>
-                    </div>
-                  </div>
-                  ) : (
-                    <div className="rounded-lg border border-sf-dark-700 bg-sf-dark-800/40 p-3 text-xs text-sf-text-secondary space-y-2">
-                      <div className="font-medium text-sf-text-primary">Build a plan to unlock Keyframes and Videos</div>
-                      <div>Go to Step 2 (Script), click Build Plan, then continue into Steps 3 and 4.</div>
-                      <button
-                        type="button"
-                        onClick={() => setDirectorSubTab('plan-script')}
-                        className="px-3 py-1.5 rounded bg-sf-dark-700 hover:bg-sf-dark-600 text-sf-text-secondary text-[11px]"
-                      >
-                        Go to Script
-                      </button>
-                    </div>
-                  )
-                    )}
-                  </>
-                )}
+                  <DirectorManualWorkspace
+                    {...{
+                      altPassBreakdownExpanded,
+                      assets,
+                      buildMusicVideoAltPrompt,
+                      creatingStoryboardPdf,
+                      currentProjectHandle,
+                      directorFormatExpanded,
+                      directorSubTab,
+                      handleAdFormatPresetChange,
+                      handleAdPlatformPresetChange,
+                      handleAdScriptQuickChip,
+                      handleBuildActiveYoloPlan,
+                      handleCreateMusicAltScript,
+                      handleCreateStoryboardPdf,
+                      handleImportYoloMusicAudio,
+                      handleInsertAdNativeTextClips,
+                      handleMusicAltScriptChangeContent,
+                      handleMusicAltScriptDelete,
+                      handleMusicAltScriptRename,
+                      handleMusicScriptQuickChip,
+                      handleMusicStyleCardApply,
+                      handleQueueYoloShotStoryboard,
+                      handleQueueYoloShotVideo,
+                      handleQueueYoloStoryboards,
+                      handleQueueYoloVideos,
+                      handleYoloMusicCastAdd,
+                      handleYoloMusicCastAssetChange,
+                      handleYoloMusicCastLabelChange,
+                      handleYoloMusicCastNotesChange,
+                      handleYoloMusicCastRemove,
+                      handleYoloMusicCastRoleChange,
+                      handleYoloMusicCastSlugChange,
+                      handleYoloMusicTranscribeSrt,
+                      handleYoloShotCameraDirectionChange,
+                      handleYoloShotCameraPresetChange,
+                      handleYoloShotDurationChange,
+                      handleYoloShotImageBeatChange,
+                      handleYoloShotTakesChange,
+                      handleYoloShotVideoBeatChange,
+                      isConnected,
+                      isYoloMusicMode,
+                      isYoloStillsStep,
+                      isYoloVideoStep,
+                      renderPassTabStrip,
+                      runYoloDependencySnapshotCheck,
+                      selectedYoloScene,
+                      selectedYoloSceneId,
+                      selectedYoloSceneIndex,
+                      setAltPassBreakdownExpanded,
+                      setApiKeyDialogOpen,
+                      setDirectorFormatExpanded,
+                      setDirectorSubTab,
+                      setFormError,
+                      setSelectedYoloSceneId,
+                      setYoloAdBrandName,
+                      setYoloAdColorPalette,
+                      setYoloAdConsistency,
+                      setYoloAdLocalVideoWorkflowId,
+                      setYoloAdLogoConstraints,
+                      setYoloAdModelAssetId,
+                      setYoloAdProductAssetId,
+                      setYoloAdProductName,
+                      setYoloAdSpokespersonRole,
+                      setYoloAdStoryboardSource,
+                      setYoloAdStoryboardTier,
+                      setYoloAdVideoSource,
+                      setYoloAdVideoTier,
+                      setYoloAdVoiceoverAssetId,
+                      setYoloAdWardrobeNotes,
+                      setYoloAnglesPerShot,
+                      setYoloMusicAlignProvidedLyrics,
+                      setYoloMusicAudioAssetId,
+                      setYoloMusicAudioKind,
+                      setYoloMusicConcept,
+                      setYoloMusicLyrics,
+                      setYoloMusicProvidedLyrics,
+                      setYoloMusicQualityProfile,
+                      setYoloMusicScript,
+                      setYoloMusicStyleNotes,
+                      setYoloMusicTargetDuration,
+                      setYoloScript,
+                      setYoloShotsPerScene,
+                      setYoloStyleNotes,
+                      setYoloTakesPerAngle,
+                      setYoloTargetDuration,
+                      setYoloVideoFps,
+                      yoloActivePlan,
+                      yoloActivePlanIsStale,
+                      yoloAdBrandName,
+                      yoloAdColorPalette,
+                      yoloAdConsistency,
+                      yoloAdFormatPreset,
+                      yoloAdHasReferenceAnchors,
+                      yoloAdLocalVideoWorkflowId,
+                      yoloAdLogoConstraints,
+                      yoloAdModelAssetId,
+                      yoloAdNativeTextEntries,
+                      yoloAdPlatformPreset,
+                      yoloAdProductAssetId,
+                      yoloAdProductName,
+                      yoloAdRuntimeOptions,
+                      yoloAdSelectedLocalVideoWorkflow,
+                      yoloAdSpokespersonRole,
+                      yoloAdVoiceoverAsset,
+                      yoloAdVoiceoverAssetId,
+                      yoloAdWardrobeNotes,
+                      yoloAnglesPerShot,
+                      yoloCanEditScenes,
+                      yoloCloudCreditProjection,
+                      yoloCloudCreditRows,
+                      yoloDefaultVideoWorkflowId,
+                      yoloDependencyCheckInProgress,
+                      yoloDependencyPanel,
+                      yoloDependencyWorkflowIds,
+                      yoloModeLabel,
+                      yoloMusicActiveAltParse,
+                      yoloMusicActiveAltScript,
+                      yoloMusicActiveTargetPlanWarnings,
+                      yoloMusicAlignProvidedLyrics,
+                      yoloMusicAudioAsset,
+                      yoloMusicAudioAssetId,
+                      yoloMusicAudioAssets,
+                      yoloMusicAudioImporting,
+                      yoloMusicAudioKind,
+                      yoloMusicBriefStyleNotes,
+                      yoloMusicCast,
+                      yoloMusicConcept,
+                      yoloMusicIsMasterActive,
+                      yoloMusicLyrics,
+                      yoloMusicParsedLyrics,
+                      yoloMusicProvidedLyrics,
+                      yoloMusicProvidedLyricsLines,
+                      yoloMusicQualityProfile,
+                      yoloMusicResolvedCast,
+                      yoloMusicScript,
+                      yoloMusicSongDurationSeconds,
+                      yoloMusicStyleNotes,
+                      yoloMusicTargetDuration,
+                      yoloMusicTranscribingSrt,
+                      yoloMusicTranscriptionStatus,
+                      yoloNormalizedAdStoryboardTier,
+                      yoloNormalizedAdVideoTier,
+                      yoloQueueVariants,
+                      yoloSceneCount,
+                      yoloSceneStats,
+                      yoloScript,
+                      yoloSelectedAdFormatPreset,
+                      yoloSelectedAdPlatformPreset,
+                      yoloSelectedAdStageRouting,
+                      yoloSelectedVideoWorkflowIds,
+                      yoloSelectedVideoWorkflowSupportsCustomFps,
+                      yoloShotsPerScene,
+                      yoloStoryboardAssetMap,
+                      yoloStoryboardProfileRuntime,
+                      yoloStoryboardReadyCount,
+                      yoloStoryboardSupportsReferenceAnchors,
+                      yoloStoryboardTierOptions,
+                      yoloStoryboardUsesCloudTier,
+                      yoloStoryboardWorkflowId,
+                      yoloStyleNotes,
+                      yoloSubTabHelperText,
+                      yoloSubTabTitle,
+                      yoloTakesPerAngle,
+                      yoloTargetDuration,
+                      yoloVariants,
+                      yoloVideoFps,
+                      yoloVideoProfileRuntime,
+                      yoloVideoTierOptions,
+                      yoloVideoUsesCloudTier,
+                    }}
+                  />                )}
                   </>
                 )}
               </>
@@ -17598,505 +11449,80 @@ function GenerateWorkspace({ onOpenWorkflowSetup = null }) {
         </div>
 
         {/* Right: Progress + Generate (collapsible) */}
-        <div className={`${rightSidebarCollapsed ? 'w-12' : 'w-80'} flex-shrink-0 min-h-0 border-l border-sf-dark-700 bg-sf-dark-900 flex flex-col overflow-hidden transition-all duration-200`}>
-          {rightSidebarCollapsed ? (
-            <button
-              type="button"
-              onClick={() => setRightSidebarCollapsed(false)}
-              className="flex flex-col items-center justify-center py-4 px-2 text-sf-text-muted hover:text-sf-text-primary hover:bg-sf-dark-800 transition-colors"
-              title="Expand queue panel"
-            >
-              <ChevronLeft className="w-4 h-4" />
-            </button>
-          ) : (
-          <>
-          <div className="flex-shrink-0 flex items-center justify-between gap-2 p-2 border-b border-sf-dark-700">
-            <span className="text-[10px] text-sf-text-muted uppercase tracking-wider truncate">Queue</span>
-            <button
-              type="button"
-              onClick={() => setRightSidebarCollapsed(true)}
-              className="p-1 rounded text-sf-text-muted hover:text-sf-text-primary hover:bg-sf-dark-700 transition-colors flex-shrink-0"
-              title="Collapse panel"
-            >
-              <ChevronRight className="w-4 h-4" />
-            </button>
-          </div>
-          <div className="flex-1 min-h-0 overflow-y-auto flex flex-col">
-          <div className="flex-shrink-0 p-4 border-b border-sf-dark-700">
-            <button
-              onClick={handleGenerate}
-              disabled={isGenerateDisabled}
-              className={`w-full flex items-center justify-center gap-2 px-4 py-3 rounded-lg text-sm font-medium transition-colors ${
-                isGenerateDisabled ? 'bg-sf-dark-700 text-sf-text-muted cursor-not-allowed'
-                : 'bg-sf-accent hover:bg-sf-accent-hover text-white'
-              }`}
-            >
-              <Sparkles className="w-4 h-4" />
-              {generationMode === 'yolo'
-                ? `Queue ${yoloModeLabel} Keyframes`
-                : `Queue ${selectedWorkflowManifest?.outputType === 'audio' || category === 'audio' ? 'Audio' : selectedWorkflowManifest?.outputType === 'image' || category === 'image' ? 'Image' : 'Video'}`}
-            </button>
-            <div className="mt-2 flex gap-2">
-              {generationQueue.some(j => j.status === 'paused') && (
-                <button
-                  type="button"
-                  onClick={handleResumeQueue}
-                  className="flex-1 px-4 py-2 rounded-lg text-xs font-medium transition-colors bg-sf-accent hover:bg-sf-accent-hover text-white"
-                >
-                  Resume Queue
-                </button>
-              )}
-              <button
-                type="button"
-                onClick={handleClearGenerationQueue}
-                disabled={!hasJobs}
-                className={`flex-1 px-4 py-2 rounded-lg text-xs font-medium transition-colors ${
-                  hasJobs
-                    ? 'bg-sf-dark-700 hover:bg-sf-dark-600 text-sf-text-secondary'
-                    : 'bg-sf-dark-800 text-sf-text-muted cursor-not-allowed'
-                }`}
-              >
-                Clear Queue
-              </button>
-            </div>
-
-            {generationMode === 'single' && (
-              <div className="mt-3 rounded-lg border border-sf-dark-600 bg-sf-dark-800/60 p-2.5">
-                <div className="flex items-center justify-between gap-2">
-                  <div className="text-[10px] uppercase tracking-wider text-sf-text-muted">Workflow Dependencies</div>
-                  <button
-                    type="button"
-                    onClick={() => { void runWorkflowDependencyCheck() }}
-                    disabled={!isConnected || dependencyCheckInProgress}
-                    className={`inline-flex items-center gap-1 px-2 py-1 rounded text-[10px] border transition-colors ${
-                      !isConnected || dependencyCheckInProgress
-                        ? 'border-sf-dark-600 text-sf-text-muted cursor-not-allowed'
-                        : 'border-sf-dark-500 text-sf-text-secondary hover:text-sf-text-primary hover:border-sf-dark-400'
-                    }`}
-                    title="Re-check required nodes/models"
-                  >
-                    <RefreshCw className={`w-3 h-3 ${dependencyCheckInProgress ? 'animate-spin' : ''}`} />
-                    Re-check
-                  </button>
-                </div>
-
-                <div className="mt-1 text-[10px] text-sf-text-muted">{currentWorkflow?.label || workflowId}</div>
-
-                {dependencyCheck.status === 'offline' && (
-                  <div className="mt-2 text-[10px] text-yellow-400">ComfyUI is offline. Start ComfyUI to run dependency checks.</div>
-                )}
-
-                {dependencyCheck.status === 'checking' && (
-                  <div className="mt-2 text-[10px] text-yellow-400">Checking installed nodes and models...</div>
-                )}
-
-                {dependencyCheck.status === 'error' && (
-                  <div className="mt-2 text-[10px] text-sf-error">
-                    Could not validate dependencies ({dependencyCheck.error || 'unknown error'}).
-                  </div>
-                )}
-
-                {dependencyCheck.status === 'no-pack' && (
-                  <div className="mt-2 text-[10px] text-sf-text-muted">
-                    No dependency manifest yet for this workflow. Queueing remains enabled.
-                  </div>
-                )}
-
-                {dependencyCheck.status === 'ready' && (
-                  <div className="mt-2 text-[10px] text-green-400">Ready. Required dependencies were detected.</div>
-                )}
-
-                {dependencyCheck.status === 'partial' && (
-                  <div className="mt-2 text-[10px] text-yellow-400">
-                    Partially verified. Some model lists were not exposed by ComfyUI, so manual verification may be needed.
-                  </div>
-                )}
-
-                {dependencyCheck.status === 'missing' && (
-                  <div className="mt-2 space-y-2">
-                    <div className="text-[10px] text-sf-error">
-                      Missing required dependencies. Queueing is blocked until these are installed.
-                    </div>
-
-                    {dependencyCheck.missingNodes.length > 0 && (
-                      <div className="text-[10px]">
-                        <div className="text-sf-text-muted mb-1">Missing nodes:</div>
-                        <div className="space-y-1">
-                          {dependencyCheck.missingNodes.map((node) => (
-                            <div key={node.classType} className="text-sf-error">{node.classType}</div>
-                          ))}
-                        </div>
-                      </div>
-                    )}
-
-                    {dependencyCheck.missingModels.length > 0 && (
-                      <div className="text-[10px]">
-                        <div className="text-sf-text-muted mb-1">Missing models:</div>
-                        <div className="space-y-1">
-                          {dependencyCheck.missingModels.map((model) => (
-                            <div key={`${model.classType}:${model.inputKey}:${model.filename}`} className="text-sf-error break-all">
-                              {model.filename}
-                              {model.targetSubdir ? (
-                                <span className="text-sf-text-muted">{` -> ComfyUI/models/${model.targetSubdir}`}</span>
-                              ) : null}
-                            </div>
-                          ))}
-                        </div>
-                      </div>
-                    )}
-
-                    {dependencyCheck.missingAuth && (
-                      <div className="mt-1 flex items-center justify-between gap-2 rounded border border-yellow-400/30 bg-yellow-400/5 px-2 py-1.5">
-                        <div className="flex items-center gap-1.5 text-[10px] text-yellow-300">
-                          <KeyRound className="h-3 w-3" />
-                          <span>This workflow runs on Comfy.org's API. Add your key to unlock it.</span>
-                        </div>
-                        <button
-                          type="button"
-                          onClick={() => setApiKeyDialogOpen(true)}
-                          className="rounded bg-sf-accent px-2 py-0.5 text-[10px] font-medium text-white transition-colors hover:bg-sf-accent/90"
-                        >
-                          Set up key
-                        </button>
-                      </div>
-                    )}
-                  </div>
-                )}
-
-                {dependencyCheck.unresolvedModels.length > 0 && dependencyCheck.status !== 'missing' && (
-                  <div className="mt-2 text-[10px] text-yellow-400">
-                    {dependencyCheck.unresolvedModels.length} model check(s) could not be auto-verified from ComfyUI metadata.
-                  </div>
-                )}
-
-                {(dependencyCheck.status === 'missing' || dependencyCheck.status === 'partial') && (
-                  <div className="mt-2 flex flex-wrap items-center gap-2">
-                    <button
-                      type="button"
-                      onClick={() => { void handleCopyDependencyReport() }}
-                      className="px-2 py-1 rounded border border-sf-dark-500 text-[10px] text-sf-text-secondary hover:text-sf-text-primary hover:border-sf-dark-400 transition-colors"
-                    >
-                      Copy report
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => { void handleOpenCurrentWorkflowInComfyUi() }}
-                      className="px-2 py-1 rounded border border-sf-dark-500 text-[10px] text-sf-text-secondary hover:text-sf-text-primary hover:border-sf-dark-400 transition-colors"
-                    >
-                      Load in ComfyUI
-                    </button>
-                    {typeof onOpenWorkflowSetup === 'function' && (
-                      <button
-                        type="button"
-                        onClick={() => onOpenWorkflowSetup()}
-                        className="px-2 py-1 rounded border border-sf-dark-500 text-[10px] text-sf-text-secondary hover:text-sf-text-primary hover:border-sf-dark-400 transition-colors"
-                      >
-                        Workflow Setup
-                      </button>
-                    )}
-                    {dependencyCheck.pack?.docsUrl && (
-                      <a
-                        href={dependencyCheck.pack.docsUrl}
-                        target="_blank"
-                        rel="noreferrer"
-                        className="text-[10px] text-sf-accent hover:text-sf-accent-hover"
-                      >
-                        Open node registry
-                      </a>
-                    )}
-                  </div>
-                )}
-              </div>
-            )}
-
-            {!isConnected && (
-              <div className="mt-2 text-[10px] text-sf-error text-center">ComfyUI is not running. Start it to generate.</div>
-            )}
-
-            {generationMode === 'single' && currentWorkflow?.needsImage && !selectedAsset && !frameForAI && (
-              <div className="mt-2 text-[10px] text-yellow-500 text-center">Select an input asset or use a timeline frame (right-click preview → Extend with AI)</div>
-            )}
-            {generationMode === 'yolo' && yoloQueueVariants.length === 0 && (
-              <div className="mt-2 text-[10px] text-yellow-500 text-center">Build a plan first before queueing.</div>
-            )}
-
-            {formError && (
-              <div className="mt-2 rounded-md border border-red-500/30 bg-red-500/10 p-2 text-left">
-                <div className="flex items-start justify-between gap-2">
-                  <div className="min-w-0 text-[10px] font-semibold text-red-200">
-                    Generation message
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => { void handleCopyFormError() }}
-                    className="inline-flex shrink-0 items-center gap-1 rounded border border-red-300/30 bg-sf-dark-950/60 px-1.5 py-0.5 text-[9px] font-medium text-red-100 transition-colors hover:border-red-200/60 hover:text-white"
-                    title="Copy this error and troubleshooting context"
-                  >
-                    <Copy className="h-3 w-3" />
-                    {formErrorCopyStatus || 'Copy error'}
-                  </button>
-                </div>
-                <pre className="mt-1 max-h-44 overflow-auto whitespace-pre-wrap break-words font-sans text-[10px] leading-4 text-sf-error">{formError}</pre>
-                {formErrorTroubleshootingHints.length > 0 && (
-                  <div className="mt-2 space-y-1 rounded border border-red-300/20 bg-sf-dark-950/50 p-2 text-[9px] leading-4 text-red-100">
-                    <div className="font-semibold text-red-50">Troubleshooting hints</div>
-                    {formErrorTroubleshootingHints.map((hint) => (
-                      <div key={hint}>{hint}</div>
-                    ))}
-                  </div>
-                )}
-              </div>
-            )}
-          </div>
-
-          {/* Queue list */}
-          {hasJobs && (
-            <div className="p-4 border-b border-sf-dark-700 space-y-3">
-              {generationQueue.map((job) => {
-                const percent = Math.round(job.progress || 0)
-                const isYoloAdStoryboardJob = job?.yolo?.stage === 'storyboard' && job?.yolo?.mode !== 'music'
-                const referenceRoleParts = []
-                if (job.referenceAssetId1) referenceRoleParts.push(isYoloAdStoryboardJob ? 'Product' : 'Ref 1')
-                if (job.referenceAssetId2) referenceRoleParts.push(isYoloAdStoryboardJob ? 'Model' : 'Ref 2')
-                const referenceCount = referenceRoleParts.length
-                const referenceRoleLabel = referenceRoleParts.join(' + ')
-                const referenceNameParts = [job.referenceAssetId1, job.referenceAssetId2]
-                  .filter(Boolean)
-                  .map((id) => assetNameById.get(id))
-                  .filter(Boolean)
-                const hasReferenceAnchors = referenceCount > 0
-                const consistencyLabel = job?.yolo?.referenceConsistency
-                  ? formatReferenceConsistencyLabel(job.yolo.referenceConsistency)
-                  : null
-                // Pass origin (music mode only). When set, render a small
-                // badge so the user can see at-a-glance which pass each
-                // queued job is generating for — useful while alternating
-                // between master/alt builds in rapid succession.
-                const jobPassType = String(job?.yolo?.pass?.type || '')
-                const showJobPassBadge = jobPassType && jobPassType !== 'master'
-                const jobPassBadge = showJobPassBadge ? getMusicVideoPassBadge(jobPassType) : ''
-                const jobPassLabel = showJobPassBadge
-                  ? (String(job?.yolo?.pass?.altLabel || '') || getMusicVideoPassDisplayName(jobPassType))
-                  : ''
-                const statusLabel = job.status === 'queued' ? 'Queued'
-                  : job.status === 'paused' ? 'Paused'
-                  : job.status === 'uploading' ? 'Uploading input'
-                  : job.status === 'configuring' ? 'Configuring workflow'
-                  : job.status === 'queuing' ? 'Queued in ComfyUI'
-                  : job.status === 'running' ? 'Generating'
-                  : job.status === 'saving' ? 'Saving to project'
-                  : job.status === 'done' ? 'Complete'
-                  : job.status === 'error' ? 'Failed'
-                  : job.status
-                const isStaleOutputError = typeof job.error === 'string'
-                  && /stale\/duplicate output|stale output|duplicate output/i.test(job.error)
-                const title = `${job.workflowLabel || job.workflowId}${job.prompt ? ` — ${job.prompt}` : ''}`
-                const canCreateAngleSheet = (
-                  job.status === 'done'
-                  && (job.workflowId === 'multi-angles' || job.workflowId === 'multi-angles-scene')
-                  && Array.isArray(job.resultAssetIds)
-                  && job.resultAssetIds.length > 1
-                )
-                return (
-                  <div key={job.id} className="bg-sf-dark-800 rounded-lg p-3 border border-sf-dark-700">
-                    <div className="flex items-center justify-between text-[10px] text-sf-text-muted mb-1">
-                      <span className="text-sf-text-primary truncate" title={title}>
-                        {job.workflowLabel || job.workflowId}
-                      </span>
-                      <span className="tabular-nums">{percent}%</span>
-                    </div>
-                    <div className="h-1.5 bg-sf-dark-900 rounded-full overflow-hidden">
-                      <div className="h-full bg-sf-accent transition-all duration-300" style={{ width: `${percent}%` }} />
-                    </div>
-                    <div className="mt-1 text-[9px] text-sf-text-muted flex items-center gap-1.5 flex-wrap">
-                      <span>{statusLabel}{job.node ? ` · Node ${job.node}` : ''}</span>
-                      {showJobPassBadge && (
-                        <span
-                          className="px-1 py-0.5 rounded border border-sf-dark-600 bg-sf-dark-900 text-[8.5px] tracking-wider uppercase text-sf-text-secondary"
-                          title={`Pass: ${jobPassLabel}`}
-                        >
-                          {jobPassBadge}
-                        </span>
-                      )}
-                    </div>
-                    {hasReferenceAnchors && (
-                      <div className="mt-1 flex flex-wrap gap-1">
-                        <span
-                          className="px-1.5 py-0.5 rounded border border-sf-accent/30 bg-sf-accent/15 text-[9px] text-sf-accent"
-                          title={referenceNameParts.join(' + ')}
-                        >
-                          {`Anchors: ${referenceRoleLabel}${referenceNameParts.length > 0 ? ` (${referenceNameParts.join(' + ')})` : ''}`}
-                        </span>
-                        {consistencyLabel && (
-                          <span className="px-1.5 py-0.5 rounded border border-sf-dark-600 bg-sf-dark-700 text-[9px] text-sf-text-secondary">
-                            Consistency: {consistencyLabel}
-                          </span>
-                        )}
-                      </div>
-                    )}
-                    {job.error && (
-                      <div className="mt-1 space-y-1">
-                        {isStaleOutputError && (
-                          <span className="inline-flex items-center px-1.5 py-0.5 rounded border border-yellow-500/30 bg-yellow-500/15 text-[9px] text-yellow-300">
-                            Stale output detected
-                          </span>
-                        )}
-                        <div className="text-[9px] text-sf-error">{job.error}</div>
-                      </div>
-                    )}
-                    {(canCreateAngleSheet || job.status === 'error') && (
-                      <div className="mt-2 flex items-center gap-2">
-                        {canCreateAngleSheet && (
-                          <>
-                            <button
-                              type="button"
-                              onClick={() => handleCreateAngleSheetForJob(job)}
-                              disabled={Boolean(job.isCombiningAngles)}
-                              className="px-2 py-1 rounded border border-sf-dark-600 bg-sf-dark-700 hover:bg-sf-dark-600 text-[10px] text-sf-text-primary disabled:opacity-60"
-                            >
-                              {job.isCombiningAngles ? 'Creating Sheet...' : 'Create Angle Sheet'}
-                            </button>
-                            {job.combineError && (
-                              <span className="text-[9px] text-sf-error">{job.combineError}</span>
-                            )}
-                          </>
-                        )}
-                        {job.status === 'error' && (
-                          <button
-                            type="button"
-                            onClick={() => handleRequeueFailedJob(job)}
-                            className="ml-auto inline-flex h-7 w-7 items-center justify-center rounded border border-sf-dark-600 bg-sf-dark-700 text-sf-text-muted transition-colors hover:border-sf-accent/50 hover:bg-sf-dark-600 hover:text-sf-text-primary"
-                            title="Retry this failed job"
-                            aria-label="Retry failed job"
-                          >
-                            <RefreshCw className="h-3.5 w-3.5" />
-                          </button>
-                        )}
-                      </div>
-                    )}
-                  </div>
-                )
-              })}
-            </div>
-          )}
-
-          {/* Info panel (collapsible) */}
-          <div className="p-4">
-            <button
-              type="button"
-              onClick={() => setWorkflowInfoExpanded(prev => !prev)}
-              className="w-full flex items-center justify-between gap-2 text-left text-[10px] text-sf-text-muted uppercase tracking-wider mb-2 hover:text-sf-text-primary transition-colors"
-            >
-              Workflow Info
-              {workflowInfoExpanded ? <ChevronDown className="w-3.5 h-3.5" /> : <ChevronRight className="w-3.5 h-3.5" />}
-            </button>
-            {workflowInfoExpanded && (
-            <div className="space-y-2 text-[11px] text-sf-text-secondary">
-              {generationMode === 'single' ? (
-                <>
-                  <div><span className="text-sf-text-muted">Category:</span> {category}</div>
-                  <div><span className="text-sf-text-muted">Workflow:</span> {currentWorkflow?.label}</div>
-                  <div><span className="text-sf-text-muted">Hardware tier:</span> {currentWorkflowTierMeta?.label || 'Unknown'}</div>
-                  <div><span className="text-sf-text-muted">Runtime:</span> {currentWorkflowRuntimeLabel}</div>
-                  {currentWorkflowUsesCloud && (
-                    <div>
-                      <span className="text-sf-text-muted">Cloud estimate / run:</span>{' '}
-                      {dependencyCheck.status === 'checking'
-                        ? 'Checking pricing...'
-                        : dependencyCheck?.estimatedCredits
-                          ? (
-                            <>
-                              {formatCreditsRange(dependencyCheck.estimatedCredits, 1)} ({formatUsdRangeFromCredits(dependencyCheck.estimatedCredits, 1)})
-                              {dependencyCheck?.hasPriceMetadata && (
-                                <span className="text-yellow-400"> (dynamic pricing)</span>
-                              )}
-                            </>
-                          )
-                          : (
-                            dependencyCheck?.hasPriceMetadata
-                              ? 'Dynamic pricing (estimate unavailable)'
-                              : 'No credit metadata'
-                          )}
-                    </div>
-                  )}
-                  <div><span className="text-sf-text-muted">Needs input:</span> {currentWorkflow?.needsImage ? 'Yes (image)' : 'No'}</div>
-                  {category === 'video' && (
-                    <>
-                      <div><span className="text-sf-text-muted">Output:</span> {duration}s @ {fps}fps ({getFrameCount()} frames)</div>
-                      <div><span className="text-sf-text-muted">Resolution:</span> {resolution.width}x{resolution.height}</div>
-                    </>
-                  )}
-                  {category === 'image' && currentOutputResolution && (imageResolutionControlVisible || seedreamUsesInputResolution) && (
-                    <div><span className="text-sf-text-muted">Output size:</span> {currentOutputResolution.width}x{currentOutputResolution.height}</div>
-                  )}
-                  {category === 'audio' && (
-                    <>
-                      <div><span className="text-sf-text-muted">Duration:</span> {musicDuration}s</div>
-                      <div><span className="text-sf-text-muted">BPM:</span> {bpm}</div>
-                      <div><span className="text-sf-text-muted">Key:</span> {keyscale}</div>
-                    </>
-                  )}
-                  <div><span className="text-sf-text-muted">Seed:</span> {seed}</div>
-                </>
-              ) : (
-                <>
-                  <div><span className="text-sf-text-muted">Mode:</span> {DIRECTOR_MODE_BETA_LABEL}</div>
-                  <div><span className="text-sf-text-muted">Creation:</span> {yoloModeLabel}</div>
-                  {!isYoloMusicMode && (
-                    <>
-                      <div>
-                        <span className="text-sf-text-muted">Keyframe source:</span> {yoloStoryboardProfileRuntimeMeta?.label || yoloStoryboardProfileRuntime}
-                      </div>
-                      {yoloStoryboardUsesCloudTier ? (
-                        <div>
-                          <span className="text-sf-text-muted">Keyframe cloud tier:</span> {yoloSelectedStoryboardTierMeta?.label || yoloNormalizedAdStoryboardTier}
-                        </div>
-                      ) : (
-                        <div>
-                          <span className="text-sf-text-muted">Keyframe local workflow:</span> {yoloSelectedAdStageRouting?.imageLabel || getWorkflowDisplayLabel(yoloStoryboardWorkflowId)}
-                        </div>
-                      )}
-                      <div>
-                        <span className="text-sf-text-muted">Video source:</span> {yoloVideoProfileRuntimeMeta?.label || yoloVideoProfileRuntime}
-                      </div>
-                      {yoloVideoUsesCloudTier ? (
-                        <div>
-                          <span className="text-sf-text-muted">Video cloud tier:</span> {yoloSelectedVideoTierMeta?.label || yoloNormalizedAdVideoTier}
-                        </div>
-                      ) : (
-                        <div>
-                          <span className="text-sf-text-muted">Video local workflow:</span> {yoloSelectedAdStageRouting?.videoLabel || getWorkflowDisplayLabel(yoloDefaultVideoWorkflowId)}
-                        </div>
-                      )}
-                      <div>
-                        <span className="text-sf-text-muted">Requested video FPS:</span> {yoloVideoFps}
-                        {!yoloSelectedVideoWorkflowSupportsCustomFps ? ' (provider-dependent)' : ''}
-                      </div>
-                    </>
-                  )}
-                  {isYoloMusicMode && (
-                    <div><span className="text-sf-text-muted">Profile:</span> {yoloMusicQualityProfile}</div>
-                  )}
-                  <div><span className="text-sf-text-muted">Keyframe workflow:</span> {yoloStoryboardWorkflowId}</div>
-                  <div><span className="text-sf-text-muted">Keyframe runtime:</span> {formatWorkflowHardwareRuntime(yoloStoryboardWorkflowId)}</div>
-                  <div><span className="text-sf-text-muted">Video default:</span> {getWorkflowDisplayLabel(yoloDefaultVideoWorkflowId)}</div>
-                  <div><span className="text-sf-text-muted">Video runtime:</span> {formatWorkflowHardwareRuntime(yoloDefaultVideoWorkflowId)}</div>
-                  <div><span className="text-sf-text-muted">Video queue target:</span> {yoloSelectedVideoWorkflowLabel}</div>
-                  <div><span className="text-sf-text-muted">Video target tier:</span> {yoloVideoTargetTierSummary}</div>
-                  <div><span className="text-sf-text-muted">Scenes:</span> {yoloSceneCount}</div>
-                  <div><span className="text-sf-text-muted">Planned variants:</span> {yoloVariants.length}</div>
-                  <div><span className="text-sf-text-muted">Queue variants:</span> {yoloQueueVariants.length}</div>
-                  <div><span className="text-sf-text-muted">Keyframes ready:</span> {yoloStoryboardReadyCount}/{yoloQueueVariants.length}</div>
-                </>
-              )}
-            </div>
-            )}
-          </div>
-          </div>
-          </>
-          )}
-        </div>
-      </div>
+        <GenerationSidePanel
+          {...{
+            assetNameById,
+            bpm,
+            category,
+            currentOutputResolution,
+            currentWorkflow,
+            currentWorkflowRuntimeLabel,
+            currentWorkflowTierMeta,
+            currentWorkflowUsesCloud,
+            dependencyCheck,
+            dependencyCheckInProgress,
+            duration,
+            formError,
+            formErrorCopyStatus,
+            formErrorTroubleshootingHints,
+            fps,
+            frameForAI,
+            generationMode,
+            generationQueue,
+            getFrameCount,
+            handleClearGenerationQueue,
+            handleCopyDependencyReport,
+            handleCopyFormError,
+            handleCreateAngleSheetForJob,
+            handleGenerate,
+            handleOpenCurrentWorkflowInComfyUi,
+            handleRequeueFailedJob,
+            handleResumeQueue,
+            hasJobs,
+            imageResolutionControlVisible,
+            isConnected,
+            isGenerateDisabled,
+            isYoloMusicMode,
+            keyscale,
+            musicDuration,
+            onOpenWorkflowSetup,
+            resolution,
+            rightSidebarCollapsed,
+            runWorkflowDependencyCheck,
+            seed,
+            seedreamUsesInputResolution,
+            selectedAsset,
+            selectedWorkflowManifest,
+            setApiKeyDialogOpen,
+            setRightSidebarCollapsed,
+            setWorkflowInfoExpanded,
+            workflowId,
+            workflowInfoExpanded,
+            yoloDefaultVideoWorkflowId,
+            yoloModeLabel,
+            yoloMusicQualityProfile,
+            yoloNormalizedAdStoryboardTier,
+            yoloNormalizedAdVideoTier,
+            yoloQueueVariants,
+            yoloSceneCount,
+            yoloSelectedAdStageRouting,
+            yoloSelectedStoryboardTierMeta,
+            yoloSelectedVideoTierMeta,
+            yoloSelectedVideoWorkflowLabel,
+            yoloSelectedVideoWorkflowSupportsCustomFps,
+            yoloStoryboardProfileRuntime,
+            yoloStoryboardProfileRuntimeMeta,
+            yoloStoryboardReadyCount,
+            yoloStoryboardUsesCloudTier,
+            yoloStoryboardWorkflowId,
+            yoloVariants,
+            yoloVideoFps,
+            yoloVideoProfileRuntime,
+            yoloVideoProfileRuntimeMeta,
+            yoloVideoTargetTierSummary,
+            yoloVideoUsesCloudTier,
+          }}
+        />      </div>
 
       {/* ComfyUI activity log – always present, expand/collapse for troubleshooting */}
       <div className="flex-shrink-0 border-t border-sf-dark-700 bg-sf-dark-900">

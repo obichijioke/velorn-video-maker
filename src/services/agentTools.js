@@ -1,5 +1,10 @@
 import { buildMcpSnapshot } from './mcpSnapshot'
 import { runMcpAction } from './mcpActions'
+import {
+  SHORT_FILM_DIRECTOR_AGENT_TOOLS,
+  SHORT_FILM_DIRECTOR_TOOL_NAMES,
+  getShortFilmDirectorInstructions,
+} from './shortFilmDirectorTools'
 
 const MAX_RESULT_CHARS = 18000
 
@@ -182,6 +187,7 @@ export const AGENT_TOOLS = [
     description: 'Export the active timeline as FCPXML for Resolve, Final Cut, or Premiere interchange.',
     arguments: '{ "previewOnly": true }',
   },
+  ...SHORT_FILM_DIRECTOR_AGENT_TOOLS,
 ]
 
 function clampResult(value) {
@@ -497,7 +503,9 @@ Important behavior:
 - For clip counts, timeline health, disabled clips, transforms, labels, or markers, prefer analyze_timeline.
 - For write/edit/export tools, use "previewOnly": true first unless the user clearly says to apply, run, do it, export it, delete it, or otherwise confirms the change.
 - Keep actions scoped to the open Velorn project. You do not have shell, generic filesystem, browser, OS, or network tools through this Agent tab.
-- After a tool result, answer in plain English. Keep it short unless the user asks for details. Do not show raw JSON.`
+- After a tool result, answer in plain English. Keep it short unless the user asks for details. Do not show raw JSON.
+
+${getShortFilmDirectorInstructions()}`
 }
 
 export async function runAgentTool(name, args = {}) {
@@ -518,7 +526,7 @@ export async function runAgentTool(name, args = {}) {
     case 'analyze_timeline':
       return handleAnalyzeTimeline(args)
     default:
-      if (WRITE_TOOL_NAMES.has(toolName)) {
+      if (WRITE_TOOL_NAMES.has(toolName) || SHORT_FILM_DIRECTOR_TOOL_NAMES.has(toolName)) {
         return clampResult(await runMcpAction(toolName, args || {}))
       }
       throw new Error(`Unknown Agent tool: ${toolName}`)

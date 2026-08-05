@@ -3413,10 +3413,32 @@ export function modifyMusicWorkflow(workflow, options = {}) {
   return modified
 }
 
+const DEFAULT_ELEVENLABS_VOICE = 'Roger (male, american)'
+
+// Voices the ElevenLabs selector node accepts, keyed by our bundled options.
+const KNOWN_ELEVENLABS_VOICES = new Set([
+  'Jessica (female, american)',
+  'Laura (female, american)',
+  'Sarah (female, american)',
+  'River (non-binary, american)',
+  'Roger (male, american)',
+  'Callum (male, american)',
+  'Eric (male, american)',
+  'Liam (male, american)',
+  'George (male, british)',
+  'Charlie (male, australian)',
+])
+
+// A well-formed voice looks like "Name (gender, accent)" — a short name (no
+// commas) followed by a single short parenthetical. Free-text voice *descriptions*
+// (e.g. "Distorted, layered with subtle electronic interference…") never match, so
+// they fall back to a valid default instead of failing ComfyUI validation.
+const ELEVENLABS_VOICE_PATTERN = /^[A-Za-z][A-Za-z0-9 .'-]{0,24} \([^)]{1,40}\)$/
+
 function normalizeElevenLabsVoiceName(value) {
   const raw = String(value || '').trim()
-  if (!raw) return 'Roger (male, american)'
-  if (raw.includes('(') && raw.includes(')')) return raw
+  if (!raw) return DEFAULT_ELEVENLABS_VOICE
+  if (KNOWN_ELEVENLABS_VOICES.has(raw)) return raw
 
   const voiceAliases = {
     roger: 'Roger (male, american)',
@@ -3430,8 +3452,12 @@ function normalizeElevenLabsVoiceName(value) {
     jessica: 'Jessica (female, american)',
     eric: 'Eric (male, american)',
   }
+  if (voiceAliases[raw.toLowerCase()]) return voiceAliases[raw.toLowerCase()]
 
-  return voiceAliases[raw.toLowerCase()] || raw
+  // Accept other valid "Name (gender, accent)" voices from the node's full list;
+  // reject anything that reads like a description.
+  if (ELEVENLABS_VOICE_PATTERN.test(raw)) return raw
+  return DEFAULT_ELEVENLABS_VOICE
 }
 
 /**

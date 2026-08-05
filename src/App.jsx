@@ -314,6 +314,13 @@ function App() {
     return () => window.removeEventListener('comfystudio-open-comfyui-tab', handler)
   }, [])
 
+  // Allow Generate-tab easy modes (e.g. Short Film assemble) to jump to the editor.
+  useEffect(() => {
+    const handler = () => setMainTab('editor')
+    window.addEventListener('comfystudio-open-editor-tab', handler)
+    return () => window.removeEventListener('comfystudio-open-editor-tab', handler)
+  }, [])
+
   // Load persisted layout on mount (single read)
   const [layoutLoaded, setLayoutLoaded] = useState(false)
   useEffect(() => {
@@ -454,6 +461,14 @@ function App() {
     setSettingsInitialSection(section)
     setSettingsModalOpen(true)
   }, [])
+
+  // Let deeply nested surfaces (e.g. the Short Film director chat) open
+  // Settings at a specific section without prop drilling.
+  useEffect(() => {
+    const handler = (event) => openSettingsModal(event?.detail?.section || null)
+    window.addEventListener('comfystudio-open-settings', handler)
+    return () => window.removeEventListener('comfystudio-open-settings', handler)
+  }, [openSettingsModal])
 
   const handleOpenSettingsFromBottomBar = useCallback(() => {
     setMainTab('editor')

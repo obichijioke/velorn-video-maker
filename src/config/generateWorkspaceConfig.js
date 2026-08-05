@@ -1,6 +1,8 @@
 import { TOPAZ_VIDEO_UPSCALE_WORKFLOW_ID } from './topazVideoUpscaleConfig'
 import { MUSIC_VIDEO_SHOT_WORKFLOW_ID, VOCAL_EXTRACT_WORKFLOW_ID } from './musicVideoShotConfig'
 import {
+  CUSTOM_SHORT_FILM_KEYFRAME_WORKFLOW_ID,
+  CUSTOM_SHORT_FILM_VIDEO_WORKFLOW_ID,
   ELEVENLABS_TTS_WORKFLOW_ID,
   SHORT_FILM_DIALOGUE_VIDEO_WORKFLOW_ID,
 } from './shortFilmConfig'
@@ -360,6 +362,8 @@ const WORKFLOW_DISPLAY_LABELS = Object.freeze({
   [CUSTOM_AD_KEYFRAME_WORKFLOW_ID]: 'Custom Ad Keyframe Workflow',
   [CUSTOM_MUSIC_KEYFRAME_WORKFLOW_ID]: 'Custom Keyframe Workflow',
   [CUSTOM_MUSIC_VIDEO_WORKFLOW_ID]: 'Custom Video Workflow',
+  [CUSTOM_SHORT_FILM_KEYFRAME_WORKFLOW_ID]: 'Custom Keyframe Workflow',
+  [CUSTOM_SHORT_FILM_VIDEO_WORKFLOW_ID]: 'Custom Video Workflow',
   [VOCAL_EXTRACT_WORKFLOW_ID]: 'Vocal Extract (Mel-Band)',
   [ELEVENLABS_TTS_WORKFLOW_ID]: 'ElevenLabs Text to Speech',
   'caption-qwen-asr': 'Caption Transcription (Qwen ASR)',
@@ -581,6 +585,14 @@ const WORKFLOW_HARDWARE = Object.freeze({
     runtime: 'custom',
   },
   [CUSTOM_MUSIC_VIDEO_WORKFLOW_ID]: {
+    tierId: null,
+    runtime: 'custom',
+  },
+  [CUSTOM_SHORT_FILM_KEYFRAME_WORKFLOW_ID]: {
+    tierId: null,
+    runtime: 'custom',
+  },
+  [CUSTOM_SHORT_FILM_VIDEO_WORKFLOW_ID]: {
     tierId: null,
     runtime: 'custom',
   },

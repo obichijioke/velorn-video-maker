@@ -1,9 +1,8 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useState } from 'react'
 import {
+  Bot,
   CheckCircle2,
   Clipboard,
-  Edit3,
-  FileText,
   Film,
   Image as ImageIcon,
   Layers,
@@ -18,257 +17,47 @@ import {
 } from 'lucide-react'
 import {
   buildShortFilmVideoPrompt,
-  buildShortFilmDialogueMotionPrompt,
   ELEVENLABS_TTS_WORKFLOW_ID,
-  SHORT_FILM_DIALOGUE_MOUTH_GUIDANCE,
+  CUSTOM_SHORT_FILM_KEYFRAME_WORKFLOW_ID,
+  CUSTOM_SHORT_FILM_VIDEO_WORKFLOW_ID,
   SHORT_FILM_KEYFRAME_WORKFLOW_OPTIONS,
   SHORT_FILM_VIDEO_RESOLUTION_OPTIONS,
+  SHORT_FILM_VIDEO_WORKFLOW_OPTIONS,
+  getShortFilmVideoResolutionPreset,
   buildShortFilmCharacterPrompt,
   buildShortFilmLocationPrompt,
+  SHORT_FILM_PICTURE_TRACK_NAME,
+  SHORT_FILM_NARRATION_TRACK_NAME,
+  SHORT_FILM_SFX_TRACK_NAME,
+  getShortFilmVoTrackName,
 } from '../../config/shortFilmConfig'
+import {
+  SHORT_FILM_STEPS as STEPS,
+  SHORT_FILM_ASPECT_RATIO_OPTIONS as ASPECT_RATIO_OPTIONS,
+  SHORT_FILM_FPS_OPTIONS as FPS_OPTIONS,
+  SHORT_FILM_VOICE_WORKFLOW_OPTIONS as VOICE_WORKFLOW_OPTIONS,
+  SHORT_FILM_ELEVENLABS_VOICE_OPTIONS as ELEVENLABS_VOICE_OPTIONS,
+  useShortFilmStore,
+} from '../../stores/shortFilmStore'
+import {
+  buildLlmBrief,
+  cleanGeneratedScript,
+  createShotPlan,
+  formatResolutionLabel,
+  parseDialogueLines,
+  parseSuggestedStoryJson,
+  resolveOutputResolution,
+} from '../../services/shortFilmPlanner'
 import lmstudio from '../../services/lmstudio'
 import { useCustomWorkflowLibrary } from '../../hooks/useCustomWorkflowLibrary'
 import { getImportedManifests } from '../../config/importedWorkflowRegistry'
+import ShortFilmSceneBoard from './ShortFilmSceneBoard'
+import ShortFilmDirectorChat from './ShortFilmDirectorChat'
+import CustomWorkflowSlotCard from './CustomWorkflowSlotCard'
 
-const DRAFT_STORAGE_KEY = 'comfystudio-short-film-easy-mode-draft-v1'
-
-const STEPS = [
-  { id: 'story', label: 'Story', number: '1' },
-  { id: 'characters', label: 'Characters', number: '2' },
-  { id: 'locations', label: 'Locations', number: '3' },
-  { id: 'script', label: 'Script', number: '4' },
-  { id: 'voices', label: 'Voices', number: '5' },
-  { id: 'shotPlan', label: 'Shot Plan', number: '6' },
-  { id: 'keyframes', label: 'Keyframes', number: '7' },
-  { id: 'videos', label: 'Videos', number: '8' },
-  { id: 'assemble', label: 'Assemble', number: '9' },
-]
-
-const ASPECT_RATIO_OPTIONS = [
-  { id: 'landscape_16x9', label: '16:9', helper: 'Traditional short film frame.' },
-  { id: 'vertical_9x16', label: '9:16', helper: 'Vertical social short.' },
-  { id: 'square_1x1', label: '1:1', helper: 'Square social frame.' },
-]
+import { ORI_CHAT_OPEN_EVENT } from '../../services/agentChatShared'
 
 const RESOLUTION_OPTIONS = SHORT_FILM_VIDEO_RESOLUTION_OPTIONS
-
-const FPS_OPTIONS = [24, 25, 30]
-
-const VOICE_WORKFLOW_OPTIONS = [
-  {
-    id: 'text_to_speech',
-    label: 'Text to Speech',
-    helper: 'One character line at a time with a locked voice profile.',
-  },
-  {
-    id: 'text_to_dialogue',
-    label: 'Text to Dialogue',
-    helper: 'Multi-character scene dialogue from one screenplay section.',
-  },
-  {
-    id: 'speech_to_speech',
-    label: 'Speech to Speech',
-    helper: 'Use a guide performance and convert it into the cast voice.',
-  },
-]
-
-const ELEVENLABS_VOICE_OPTIONS = [
-  'Jessica (female, american)',
-  'Laura (female, american)',
-  'Sarah (female, american)',
-  'River (non-binary, american)',
-  'Roger (male, american)',
-  'Callum (male, american)',
-  'Eric (male, american)',
-  'Liam (male, american)',
-  'George (male, british)',
-  'Charlie (male, australian)',
-]
-
-const DEFAULT_SCREENPLAY = `INT. ROADSIDE MOTEL ROOM - NIGHT
-
-James stands beside a buzzing neon window, holding a room key that is not his.
-
-JAMES:
-This is not the room I paid for.
-
-MARA:
-Nobody pays for the room they actually get.
-
-The bathroom light flickers. Something knocks once from inside the wall.
-
-JAMES:
-Did you hear that?
-
-MARA:
-I was hoping you would pretend you did not.`
-
-const DEFAULT_DRAFT = Object.freeze({
-  step: 'story',
-  title: 'Room 12',
-  premise: 'Two strangers realize they have been checked into the same motel room, but the room remembers one of them.',
-  creativeDirection: 'Grounded supernatural thriller, one motel location, tense but slightly funny, practical lighting, no glossy sci-fi.',
-  runtimeSeconds: 60,
-  aspectRatio: 'landscape_16x9',
-  resolutionPreset: '720p',
-  videoFps: 24,
-  screenplay: DEFAULT_SCREENPLAY,
-  voiceWorkflow: 'text_to_speech',
-  keyframeWorkflow: 'nano-banana-2',
-})
-
-const DEFAULT_CHARACTERS = Object.freeze([
-  {
-    id: 'character-james',
-    slug: 'james',
-    name: 'James',
-    role: 'Lead',
-    visualNotes: 'Early 30s, tired denim jacket, anxious but trying to stay composed.',
-    referenceAssetId: '',
-    voicePreset: 'Roger (male, american)',
-    voiceNotes: 'American male, grounded, dry, tense but not theatrical.',
-  },
-  {
-    id: 'character-mara',
-    slug: 'mara',
-    name: 'Mara',
-    role: 'Co-lead',
-    visualNotes: 'Late 20s, black raincoat, calm expression, knows more than she says.',
-    referenceAssetId: '',
-    voicePreset: 'Laura (female, american)',
-    voiceNotes: 'American female, quiet confidence, subtle menace, natural pace.',
-  },
-])
-
-const DEFAULT_LOCATIONS = Object.freeze([
-  {
-    id: 'location-room-12',
-    slug: 'room_12',
-    name: 'Room 12',
-    description: 'Small roadside motel room with amber table lamp, rain on the window, old floral bedspread, buzzing bathroom light.',
-    heroAssetId: '',
-    wideAssetId: '',
-    reverseAssetId: '',
-    detailAssetId: '',
-  },
-  {
-    id: 'location-hallway',
-    slug: 'second_floor_hallway',
-    name: 'Second floor hallway',
-    description: 'Narrow exterior motel walkway, blue neon spill, wet concrete, numbered doors receding into darkness.',
-    heroAssetId: '',
-    wideAssetId: '',
-    reverseAssetId: '',
-    detailAssetId: '',
-  },
-])
-
-function normalizeOption(value, options, fallback) {
-  const normalized = String(value || '').trim()
-  return options.some((option) => option?.id === normalized) ? normalized : fallback
-}
-
-function normalizeNumber(value, allowedValues, fallback) {
-  const parsed = Number(value)
-  return allowedValues.includes(parsed) ? parsed : fallback
-}
-
-function normalizeStep(stepId) {
-  return STEPS.some((step) => step.id === stepId) ? stepId : DEFAULT_DRAFT.step
-}
-
-function normalizeText(value, fallback = '') {
-  const text = String(value || '').trim()
-  return text || fallback
-}
-
-function normalizeCharacters(value) {
-  const source = Array.isArray(value) && value.length > 0 ? value : DEFAULT_CHARACTERS
-  return source.map((entry, index) => ({
-    id: String(entry?.id || `character-${Date.now()}-${index}`),
-    slug: normalizeText(entry?.slug, `character_${index + 1}`).toLowerCase().replace(/[^a-z0-9_]+/g, '_'),
-    name: normalizeText(entry?.name, `Character ${index + 1}`),
-    role: normalizeText(entry?.role, 'Character'),
-    visualNotes: String(entry?.visualNotes || ''),
-    referenceAssetId: String(entry?.referenceAssetId || ''),
-    voicePreset: normalizeText(entry?.voicePreset, 'Roger (male, american)'),
-    voiceNotes: String(entry?.voiceNotes || ''),
-  }))
-}
-
-function normalizeLocations(value) {
-  const source = Array.isArray(value) && value.length > 0 ? value : DEFAULT_LOCATIONS
-  return source.map((entry, index) => ({
-    id: String(entry?.id || `location-${Date.now()}-${index}`),
-    slug: normalizeText(entry?.slug, `location_${index + 1}`).toLowerCase().replace(/[^a-z0-9_]+/g, '_'),
-    name: normalizeText(entry?.name, `Location ${index + 1}`),
-    description: String(entry?.description || ''),
-    heroAssetId: String(entry?.heroAssetId || ''),
-    wideAssetId: String(entry?.wideAssetId || ''),
-    reverseAssetId: String(entry?.reverseAssetId || ''),
-    detailAssetId: String(entry?.detailAssetId || ''),
-  }))
-}
-
-function normalizeDraft(rawDraft = {}) {
-  const raw = rawDraft && typeof rawDraft === 'object' ? rawDraft : {}
-  return {
-    step: normalizeStep(raw.step),
-    title: normalizeText(raw.title, DEFAULT_DRAFT.title),
-    premise: normalizeText(raw.premise, DEFAULT_DRAFT.premise),
-    creativeDirection: normalizeText(raw.creativeDirection, DEFAULT_DRAFT.creativeDirection),
-    runtimeSeconds: Math.max(15, Math.min(600, Number(raw.runtimeSeconds) || DEFAULT_DRAFT.runtimeSeconds)),
-    aspectRatio: normalizeOption(raw.aspectRatio, ASPECT_RATIO_OPTIONS, DEFAULT_DRAFT.aspectRatio),
-    resolutionPreset: normalizeOption(raw.resolutionPreset, RESOLUTION_OPTIONS, DEFAULT_DRAFT.resolutionPreset),
-    videoFps: normalizeNumber(raw.videoFps, FPS_OPTIONS, DEFAULT_DRAFT.videoFps),
-    screenplay: String(raw.screenplay || DEFAULT_DRAFT.screenplay),
-    voiceWorkflow: normalizeOption(raw.voiceWorkflow, VOICE_WORKFLOW_OPTIONS, DEFAULT_DRAFT.voiceWorkflow),
-    keyframeWorkflow: normalizeOption(raw.keyframeWorkflow, SHORT_FILM_KEYFRAME_WORKFLOW_OPTIONS, DEFAULT_DRAFT.keyframeWorkflow),
-  }
-}
-
-function loadDraft() {
-  if (typeof localStorage === 'undefined') {
-    return {
-      draft: DEFAULT_DRAFT,
-      characters: normalizeCharacters(DEFAULT_CHARACTERS),
-      locations: normalizeLocations(DEFAULT_LOCATIONS),
-      shotPlan: [],
-    }
-  }
-  try {
-    const parsed = JSON.parse(localStorage.getItem(DRAFT_STORAGE_KEY) || '{}')
-    return {
-      draft: normalizeDraft(parsed.draft || parsed),
-      characters: normalizeCharacters(parsed.characters),
-      locations: normalizeLocations(parsed.locations),
-      shotPlan: Array.isArray(parsed.shotPlan) ? parsed.shotPlan : [],
-    }
-  } catch (_) {
-    return {
-      draft: DEFAULT_DRAFT,
-      characters: normalizeCharacters(DEFAULT_CHARACTERS),
-      locations: normalizeLocations(DEFAULT_LOCATIONS),
-      shotPlan: [],
-    }
-  }
-}
-
-function resolveOutputResolution(aspectRatio, resolutionPreset) {
-  const is1080 = resolutionPreset === '1080p'
-  if (aspectRatio === 'vertical_9x16') {
-    return is1080 ? { width: 1080, height: 1920 } : { width: 720, height: 1280 }
-  }
-  if (aspectRatio === 'square_1x1') {
-    return is1080 ? { width: 1080, height: 1080 } : { width: 720, height: 720 }
-  }
-  return is1080 ? { width: 1920, height: 1080 } : { width: 1280, height: 720 }
-}
-
-function formatResolutionLabel(resolution) {
-  if (!resolution) return ''
-  return `${resolution.width}x${resolution.height}`
-}
 
 function getAssetUrl(asset) {
   return asset?.url || asset?.thumbnailUrl || asset?.proxyUrl || asset?.path || ''
@@ -284,276 +73,6 @@ function buttonClass(selected) {
     : 'border-sf-dark-600 bg-sf-dark-900 text-sf-text-secondary hover:border-sf-dark-500 hover:text-sf-text-primary'
 }
 
-function hasNoDialogueInstruction(screenplay = '') {
-  const text = String(screenplay || '').toLowerCase()
-  return /\b(?:absolutely\s+)?no\s+(?:spoken\s+)?dialogue\b/.test(text)
-    || /\bwithout\s+(?:any\s+)?(?:spoken\s+)?dialogue\b/.test(text)
-    || /\bno\s+spoken\s+lines?\b/.test(text)
-    || /\bsilent\s+film\b/.test(text)
-}
-
-function compactShotText(value = '', maxLength = 900) {
-  const text = String(value || '').replace(/\s+/g, ' ').trim()
-  if (text.length <= maxLength) return text
-  return `${text.slice(0, Math.max(0, maxLength - 1)).trim()}...`
-}
-
-function parseShotDuration(value = '', fallback = 5) {
-  const match = String(value || '').match(/\b(?:duration|length)\s*:\s*(\d+(?:\.\d+)?)\s*(?:seconds?|secs?|s)?\b/i)
-  const parsed = match ? Number(match[1]) : Number(fallback)
-  if (!Number.isFinite(parsed)) return fallback
-  return Math.max(1, Math.min(30, Math.round(parsed)))
-}
-
-function inferShotType(title = '', body = '') {
-  const text = `${title} ${body}`.toLowerCase()
-  if (/\b(drone|aerial|establishing|wide|epic)\b/.test(text)) return 'wide'
-  if (/\b(close-up|close up|portrait|detail)\b/.test(text)) return 'close-up'
-  if (/\b(insert|details?)\b/.test(text)) return 'insert'
-  if (/\b(cutaway|environment|waterfall|temple|bridge)\b/.test(text)) return 'cutaway'
-  if (/\b(dance|celebration|children|running|action)\b/.test(text)) return 'action'
-  return 'shot'
-}
-
-function parseExplicitShotList(screenplay, { locations = [] } = {}) {
-  const lines = String(screenplay || '').split(/\r?\n/)
-  const blocks = []
-  let current = null
-
-  for (const rawLine of lines) {
-    const line = String(rawLine || '').trim()
-    const headingMatch = line.match(/^SHOT\s+([0-9]+|[A-Z]+)\s*(?:[-:.)]|\u2013|\u2014)+\s*(.*?)\s*$/i)
-    if (headingMatch) {
-      if (current) blocks.push(current)
-      current = {
-        title: headingMatch[2] || `Shot ${blocks.length + 1}`,
-        lines: [],
-      }
-      continue
-    }
-    if (current) current.lines.push(line)
-  }
-  if (current) blocks.push(current)
-
-  if (blocks.length === 0) return null
-
-  const primaryLocation = locations[0] || normalizeLocations(DEFAULT_LOCATIONS)[0]
-
-  return blocks.map((block, index) => {
-    const bodyLines = block.lines.map((line) => line.trim()).filter(Boolean)
-    const bodyText = bodyLines.join(' ')
-    const cameraLine = bodyLines.find((line) => /^(?:camera|camera movement)\s*:/i.test(line)) || ''
-    const visualLines = bodyLines.filter((line) => !/^(?:camera|camera movement|duration|length)\s*:/i.test(line))
-    const visualText = visualLines.join(' ')
-    const title = compactShotText(block.title || `Shot ${index + 1}`, 120)
-    const keyframe = compactShotText([title, visualText].filter(Boolean).join('. '))
-    const motion = compactShotText([
-      cameraLine.replace(/^(?:camera|camera movement)\s*:\s*/i, ''),
-      visualText,
-    ].filter(Boolean).join(' '))
-
-    return {
-      id: `shot-${String(index + 1).padStart(3, '0')}`,
-      scene: 'Provided shot list',
-      title,
-      type: inferShotType(title, bodyText),
-      locationSlug: primaryLocation.slug,
-      characterSlug: '',
-      dialogueId: '',
-      keyframe: keyframe || `${title}, cinematic production still.`,
-      motion: motion || `${title}, cinematic motion matching the provided shot list.`,
-      duration: parseShotDuration(bodyText, 5),
-    }
-  })
-}
-
-function parseDialogueLines(screenplay, characters) {
-  if (hasNoDialogueInstruction(screenplay)) return []
-
-  const lines = String(screenplay || '').split(/\r?\n/)
-  const characterByName = new Map()
-  for (const character of characters) {
-    characterByName.set(character.name.toLowerCase(), character)
-    characterByName.set(character.slug.toLowerCase(), character)
-  }
-
-  const result = []
-  for (let index = 0; index < lines.length; index += 1) {
-    const raw = lines[index] || ''
-    const colonMatch = raw.match(/^\s*([A-Za-z][A-Za-z0-9 _-]{1,32})\s*:\s*(.+?)\s*$/)
-    if (colonMatch) {
-      const speakerText = colonMatch[1].trim()
-      const character = characterByName.get(speakerText.toLowerCase())
-      if (!character) continue
-      result.push({
-        id: `dialogue-${result.length + 1}`,
-        speaker: character.name,
-        slug: character.slug,
-        text: colonMatch[2].trim(),
-      })
-      continue
-    }
-
-    const speakerLine = raw.trim()
-    const speakerCandidate = speakerLine.replace(/:$/, '').trim()
-    if (!speakerCandidate || speakerCandidate.length > 32 || speakerCandidate !== speakerCandidate.toUpperCase()) continue
-    const possibleCharacter = characterByName.get(speakerCandidate.toLowerCase())
-    if (!possibleCharacter) continue
-    const dialogueParts = []
-    for (let next = index + 1; next < lines.length; next += 1) {
-      const text = lines[next].trim()
-      if (!text) break
-      if (text === text.toUpperCase() && text.length <= 32) break
-      dialogueParts.push(text)
-      index = next
-    }
-    if (dialogueParts.length > 0) {
-      result.push({
-        id: `dialogue-${result.length + 1}`,
-        speaker: possibleCharacter.name,
-        slug: possibleCharacter.slug,
-        text: dialogueParts.join(' '),
-      })
-    }
-  }
-  return result
-}
-
-function createShotPlan({ screenplay, characters, locations, runtimeSeconds }) {
-  const explicitShotList = parseExplicitShotList(screenplay, { locations })
-  if (Array.isArray(explicitShotList) && explicitShotList.length > 0) {
-    return explicitShotList
-  }
-
-  const dialogueLines = parseDialogueLines(screenplay, characters)
-  const primaryLocation = locations[0] || normalizeLocations(DEFAULT_LOCATIONS)[0]
-  const hallwayLocation = locations[1] || primaryLocation
-  const shots = [
-    {
-      id: 'shot-001',
-      scene: 'Scene 1',
-      title: 'Establish the room',
-      type: 'wide',
-      locationSlug: primaryLocation.slug,
-      characterSlug: '',
-      dialogueId: '',
-      keyframe: `${primaryLocation.name}, wide establishing frame, practical light, clear geography, film still composition.`,
-      motion: 'Slow push in from the doorway while the room tone and neon flicker establish the mood.',
-      duration: 4,
-    },
-  ]
-
-  dialogueLines.forEach((line, index) => {
-    const startNumber = shots.length + 1
-    const closeDuration = Math.max(3, Math.min(6, Math.round(Number(runtimeSeconds || 60) / Math.max(12, dialogueLines.length * 2))))
-    shots.push({
-      id: `shot-${String(startNumber).padStart(3, '0')}`,
-      scene: 'Scene 1',
-      title: `${line.speaker} dialogue`,
-      type: index % 3 === 0 ? 'medium close-up' : 'close-up',
-      locationSlug: primaryLocation.slug,
-      characterSlug: line.slug,
-      dialogueId: line.id,
-      keyframe: `${line.speaker} in ${primaryLocation.name}, matching wardrobe and lighting, dialogue coverage, cinematic close framing.`,
-      motion: buildShortFilmDialogueMotionPrompt(line.speaker),
-      duration: closeDuration,
-    })
-    if (index % 2 === 0) {
-      const reactionCharacter = characters.find((character) => character.slug !== line.slug) || characters[0]
-      shots.push({
-        id: `shot-${String(startNumber + 1).padStart(3, '0')}`,
-        scene: 'Scene 1',
-        title: `${reactionCharacter?.name || 'Character'} reaction`,
-        type: 'reaction',
-        locationSlug: primaryLocation.slug,
-        characterSlug: reactionCharacter?.slug || '',
-        dialogueId: '',
-        keyframe: `${reactionCharacter?.name || 'Character'} listening inside ${primaryLocation.name}, same lighting, restrained reaction shot.`,
-        motion: 'Hold on a quiet reaction while the other character finishes speaking off screen.',
-        duration: 3,
-      })
-    }
-  })
-
-  shots.push({
-    id: `shot-${String(shots.length + 1).padStart(3, '0')}`,
-    scene: 'Scene 1',
-    title: 'Exterior pressure release',
-    type: 'cutaway',
-    locationSlug: hallwayLocation.slug,
-    characterSlug: '',
-    dialogueId: '',
-    keyframe: `${hallwayLocation.name}, empty space, wet surfaces, practical neon color, suspenseful negative space.`,
-    motion: 'A slow drift across the empty location, letting the atmosphere carry the transition into the next beat.',
-    duration: 4,
-  })
-
-  return shots
-}
-
-function buildLlmBrief({ draft, characters, locations }) {
-  const castLines = characters.map((character) => (
-    `  - ${character.slug}: ${character.name} (${character.role}). Visual: ${character.visualNotes || 'No notes yet.'} Voice: ${character.voiceNotes || character.voicePreset || 'Use a natural voice.'}`
-  ))
-  const locationLines = locations.map((location) => (
-    `  - ${location.slug}: ${location.name}. ${location.description || 'No description yet.'}`
-  ))
-
-  return `You are writing and directing a short film for Velorn.
-
-Return a production-ready short film script and shot plan that can be parsed into dialogue audio, keyframes, videos, and an editor timeline.
-
-Project title: ${draft.title}
-Target runtime: about ${draft.runtimeSeconds}s
-Output: ${draft.aspectRatio.replace('landscape_', '').replace('vertical_', '').replace('square_', '')}, ${draft.resolutionPreset}, ${draft.videoFps}fps
-
-Premise:
-${draft.premise}
-
-Creative direction:
-${draft.creativeDirection}
-
-Cast slugs:
-${castLines.join('\n')}
-
-Allowed location slugs:
-${locationLines.join('\n')}
-
-Rules:
-1. The script is the source of truth. Put story, tone, wardrobe, location, lighting, continuity, dialogue, and camera intent directly into the script and shot plan.
-2. Use only the character slugs and location slugs listed above unless a new one is absolutely required.
-3. Dialogue must clearly identify the speaking character.
-4. Keep generated video shots between 2 and 8 seconds.
-5. Every shot should include: Scene, Shot title, Start estimate, Length, Location slug, Characters visible, Dialogue audio if any, Shot type, Keyframe prompt, Motion prompt, and Camera.
-6. Include reaction shots, wide shots, inserts, and cutaways where useful so the edit has coverage.
-7. Do not include transitions unless the story explicitly needs one.
-8. For any shot with Dialogue audio, the Motion prompt must explicitly request readable speech motion: ${SHORT_FILM_DIALOGUE_MOUTH_GUIDANCE} Do not use vague phrases like "subtle facial motion" for speaking shots.
-
-Required format:
-
-Scene 1: [scene title]
-Location: [location_slug]
-
-Action:
-[short screenplay action]
-
-Dialogue:
-[character_slug]: "[line]"
-
-Shot 1: [shot title]
-Start estimate: 0:00
-Length: 4
-Location: [location_slug]
-Characters visible: [character_slug, character_slug, or none]
-Dialogue audio: [character_slug line text, or none]
-Shot type: [wide | close-up | two-shot | reaction | insert | cutaway]
-Keyframe prompt: [opening still prompt with location, character, wardrobe, lighting, palette, composition]
-Motion prompt: [for dialogue shots, clear visible mouth opening and lip/jaw/cheek movement synced to the words; for non-dialogue shots, performance, camera movement, blocking, atmosphere]
-Camera: [lens/framing/movement]
-
-(Continue until the short film is covered.)`
-}
-
 function FieldLabel({ children }) {
   return <label className="text-[10px] uppercase tracking-wide text-sf-text-muted">{children}</label>
 }
@@ -565,6 +84,14 @@ function Stat({ label, value }) {
       <div className="mt-1 text-sm font-semibold text-sf-text-primary">{value}</div>
     </div>
   )
+}
+
+function StepStatusDot({ status }) {
+  if (status === 'complete') {
+    return <CheckCircle2 className="h-3.5 w-3.5 text-emerald-400" aria-label="complete" />
+  }
+  const tone = status === 'partial' ? 'bg-amber-400' : 'bg-sf-dark-600'
+  return <span className={`h-2 w-2 rounded-full ${tone}`} aria-label={status} />
 }
 
 function AssetSelect({ value, onChange, assets, placeholder = 'Choose reference image' }) {
@@ -601,28 +128,68 @@ function ReferencePreview({ asset }) {
 export default function ShortFilmEasyMode({
   assets = [],
   generationQueue = [],
+  draftStorageScope = '',
   onQueueVoices,
   onQueueKeyframes,
   onQueueVideos,
   onQueueCharacterImage,
   onQueueLocationImage,
   onQueueStorySuggest,
+  onQueueScript,
+  onAssemble,
   setResolution,
   setImageResolution,
   setYoloVideoFps,
+  customKeyframeWorkflow,
+  customKeyframeValidation,
+  customVideoWorkflow,
+  customVideoValidation,
+  onImportCustomKeyframeWorkflow,
+  onOpenCustomKeyframeWorkflowInComfyUi,
+  onClearCustomKeyframeWorkflow,
+  onImportCustomVideoWorkflow,
+  onOpenCustomVideoWorkflowInComfyUi,
+  onClearCustomVideoWorkflow,
+  onUseCustomLibraryWorkflow,
+  customWorkflowBridgeStatus,
+  customWorkflowBridgeBusy = false,
+  onInstallCustomWorkflowBridge,
+  onCheckCustomWorkflowBridge,
 }) {
-  const initial = useMemo(() => loadDraft(), [])
-  const [draft, setDraft] = useState(initial.draft)
-  const [characters, setCharacters] = useState(initial.characters)
-  const [locations, setLocations] = useState(initial.locations)
-  const [shotPlan, setShotPlan] = useState(initial.shotPlan)
+  const draft = useShortFilmStore((state) => state.draft)
+  const characters = useShortFilmStore((state) => state.characters)
+  const locations = useShortFilmStore((state) => state.locations)
+  const shotPlan = useShortFilmStore((state) => state.shotPlan)
+  const setScope = useShortFilmStore((state) => state.setScope)
+  const updateDraft = useShortFilmStore((state) => state.updateDraft)
+  const setCharacters = useShortFilmStore((state) => state.setCharacters)
+  const updateCharacter = useShortFilmStore((state) => state.updateCharacter)
+  const addCharacter = useShortFilmStore((state) => state.addCharacter)
+  const removeCharacter = useShortFilmStore((state) => state.removeCharacter)
+  const setLocations = useShortFilmStore((state) => state.setLocations)
+  const updateLocation = useShortFilmStore((state) => state.updateLocation)
+  const addLocation = useShortFilmStore((state) => state.addLocation)
+  const removeLocation = useShortFilmStore((state) => state.removeLocation)
+  const setShotPlan = useShortFilmStore((state) => state.setShotPlan)
+  const updateShotPlanShot = useShortFilmStore((state) => state.updateShotPlanShot)
+  const clearShotPlanShots = useShortFilmStore((state) => state.clearShotPlan)
+
+  // Hydrate this project's draft before first paint so nothing reads or persists
+  // over another project's saved state.
+  useLayoutEffect(() => {
+    setScope(draftStorageScope)
+  }, [draftStorageScope, setScope])
+  // The chat itself is a floating widget (see ShortFilmDirectorChat); this
+  // just pops it open from the sidebar card.
+  const openDirectorChat = () => {
+    window.dispatchEvent(new CustomEvent(ORI_CHAT_OPEN_EVENT))
+  }
   const [briefStatus, setBriefStatus] = useState('')
   const [voiceStatus, setVoiceStatus] = useState('')
   const [keyframeStatus, setKeyframeStatus] = useState('')
   const [videoStatus, setVideoStatus] = useState('')
   const [selectedVideoShotId, setSelectedVideoShotId] = useState('')
   const [videoPromptOverrides, setVideoPromptOverrides] = useState({})
-  const [editingShotId, setEditingShotId] = useState('')
 
   const [storySuggestTopic, setStorySuggestTopic] = useState('')
   const [storySuggestProvider, setStorySuggestProvider] = useState('cloud')
@@ -630,6 +197,21 @@ export default function ShortFilmEasyMode({
   const [storySuggestError, setStorySuggestError] = useState('')
   const [storySuggestResult, setStorySuggestResult] = useState(null)
   const [cloudJobId, setCloudJobId] = useState('')
+
+  const [assembleStatus, setAssembleStatus] = useState('')
+  const [assembleResult, setAssembleResult] = useState(null)
+  const [isAssembling, setIsAssembling] = useState(false)
+
+  const [voiceLineOverrides, setVoiceLineOverrides] = useState({})
+  const [revoicingLineId, setRevoicingLineId] = useState('')
+
+  const [keyframePromptOverrides, setKeyframePromptOverrides] = useState({})
+  const [requeuingKeyframeShotId, setRequeuingKeyframeShotId] = useState('')
+
+  const [scriptGenProvider, setScriptGenProvider] = useState('cloud')
+  const [scriptGenLoading, setScriptGenLoading] = useState(false)
+  const [scriptGenError, setScriptGenError] = useState('')
+  const [scriptCloudJobId, setScriptCloudJobId] = useState('')
 
   const [characterGenWorkflow, setCharacterGenWorkflow] = useState({})
   const [characterGenPrompt, setCharacterGenPrompt] = useState({})
@@ -647,6 +229,26 @@ export default function ShortFilmEasyMode({
     [draft.aspectRatio, draft.resolutionPreset]
   )
   const outputResolutionLabel = formatResolutionLabel(outputResolution)
+  // Video jobs may render smaller than the project preset when the selected
+  // engine caps out (WAN 2.2 tops out at 720p, mirroring music video mode).
+  const videoOutputResolution = useMemo(
+    () => resolveOutputResolution(
+      draft.aspectRatio,
+      getShortFilmVideoResolutionPreset(draft.videoWorkflow, draft.resolutionPreset)
+    ),
+    [draft.aspectRatio, draft.resolutionPreset, draft.videoWorkflow]
+  )
+  const videoOutputResolutionLabel = formatResolutionLabel(videoOutputResolution)
+  const selectedVideoWorkflowOption = SHORT_FILM_VIDEO_WORKFLOW_OPTIONS.find((option) => option.id === draft.videoWorkflow)
+    || SHORT_FILM_VIDEO_WORKFLOW_OPTIONS[0]
+  const customKeyframeSelected = draft.keyframeWorkflow === CUSTOM_SHORT_FILM_KEYFRAME_WORKFLOW_ID
+  const customVideoSelected = draft.videoWorkflow === CUSTOM_SHORT_FILM_VIDEO_WORKFLOW_ID
+  const customKeyframeLoaded = Boolean(String(customKeyframeWorkflow?.jsonText || '').trim())
+  const customVideoLoaded = Boolean(String(customVideoWorkflow?.jsonText || '').trim())
+  const customKeyframeValidationState = customKeyframeValidation
+    || { ok: false, message: 'No custom workflow loaded yet.', missing: [], warnings: [], endpoints: {} }
+  const customVideoValidationState = customVideoValidation
+    || { ok: false, message: 'No custom video workflow loaded yet.', missing: [], warnings: [], endpoints: {} }
   const dialogueLines = useMemo(
     () => parseDialogueLines(draft.screenplay, characters),
     [characters, draft.screenplay]
@@ -736,16 +338,6 @@ export default function ShortFilmEasyMode({
   }, [assets, draft.title])
 
   useEffect(() => {
-    if (typeof localStorage === 'undefined') return
-    localStorage.setItem(DRAFT_STORAGE_KEY, JSON.stringify({
-      draft,
-      characters,
-      locations,
-      shotPlan,
-    }))
-  }, [characters, draft, locations, shotPlan])
-
-  useEffect(() => {
     setResolution?.(outputResolution)
     setImageResolution?.(outputResolution)
     setYoloVideoFps?.(Number(draft.videoFps) || 24)
@@ -758,13 +350,13 @@ export default function ShortFilmEasyMode({
       let updated = false
       for (const char of characters) {
         if (!next[char.id]) {
-          next[char.id] = buildShortFilmCharacterPrompt(char)
+          next[char.id] = buildShortFilmCharacterPrompt(char, draft.creativeDirection)
           updated = true
         }
       }
       return updated ? next : prev
     })
-  }, [characters])
+  }, [characters, draft.creativeDirection])
 
   // Auto-bind character image references when they finish generating
   useEffect(() => {
@@ -800,13 +392,13 @@ export default function ShortFilmEasyMode({
           : selectedAngleId === 'reverseAssetId' ? 'Reverse'
           : 'Detail'
         if (!next[loc.id]) {
-          next[loc.id] = buildShortFilmLocationPrompt(loc, angleLabel)
+          next[loc.id] = buildShortFilmLocationPrompt(loc, angleLabel, draft.creativeDirection)
           updated = true
         }
       }
       return updated ? next : prev
     })
-  }, [locations, locationGenAngle])
+  }, [locations, locationGenAngle, draft.creativeDirection])
 
   // Auto-bind location image references when they finish generating
   useEffect(() => {
@@ -855,6 +447,81 @@ export default function ShortFilmEasyMode({
       setStorySuggestError(activeCloudSuggestJob.error || 'Gemini story suggestion failed.')
     }
   }, [activeCloudSuggestJob])
+
+  const activeScriptJob = useMemo(() => {
+    if (!scriptCloudJobId) return null
+    return (generationQueue || []).find((job) => job.id === scriptCloudJobId)
+  }, [scriptCloudJobId, generationQueue])
+
+  useEffect(() => {
+    if (activeScriptJob && activeScriptJob.status === 'done' && activeScriptJob.textOutput) {
+      setScriptCloudJobId('')
+      setScriptGenLoading(false)
+      const cleaned = cleanGeneratedScript(activeScriptJob.textOutput)
+      if (cleaned) {
+        updateDraft({ screenplay: cleaned })
+        setScriptGenError('')
+      } else {
+        setScriptGenError('The cloud model returned an empty script.')
+      }
+    } else if (activeScriptJob && activeScriptJob.status === 'error') {
+      setScriptCloudJobId('')
+      setScriptGenLoading(false)
+      setScriptGenError(activeScriptJob.error || 'Cloud script generation failed.')
+    }
+  }, [activeScriptJob])
+
+  const handleGenerateScript = async () => {
+    setScriptGenError('')
+    setScriptGenLoading(true)
+
+    if (scriptGenProvider === 'local') {
+      try {
+        const connected = await lmstudio.checkConnection()
+        if (!connected) {
+          throw new Error('Could not connect to LM Studio. Please check that LM Studio is running on localhost:1234.')
+        }
+        const models = await lmstudio.listModels()
+        const loadedModel = models.find((m) => m.state === 'loaded' || m.loaded === true)
+        if (!loadedModel && models.length === 0) {
+          throw new Error('No models found in LM Studio.')
+        }
+        const modelId = loadedModel ? loadedModel.id : models[0].id
+        if (!loadedModel) {
+          await lmstudio.loadModel(modelId)
+        }
+        const systemPrompt = 'You are an acclaimed writer-director and cinematographer known for tightly structured short films with striking, deliberate shots. You plan coverage like an editor and describe frames like a cinematographer. Follow the required format exactly and return only the screenplay and shot plan, with no extra commentary or code fences.'
+        const response = await lmstudio.chatCompletion(modelId, [
+          { role: 'system', content: systemPrompt },
+          { role: 'user', content: llmBrief },
+        ], { temperature: 0.8 })
+        const textOutput = response?.choices?.[0]?.message?.content
+        const cleaned = cleanGeneratedScript(textOutput)
+        if (!cleaned) {
+          throw new Error('LM Studio returned an empty script.')
+        }
+        updateDraft({ screenplay: cleaned })
+      } catch (error) {
+        setScriptGenError(error?.message || 'Local script generation failed.')
+      } finally {
+        setScriptGenLoading(false)
+      }
+    } else {
+      try {
+        if (typeof onQueueScript !== 'function') {
+          throw new Error('Cloud script generation is not available in this build.')
+        }
+        const res = await onQueueScript({ title: draft.title || 'Short Film', prompt: llmBrief })
+        if (!res?.success) {
+          throw new Error(res?.error || 'Failed to queue cloud script job.')
+        }
+        setScriptCloudJobId(res.jobId)
+      } catch (error) {
+        setScriptGenError(error?.message || 'Cloud script generation failed.')
+        setScriptGenLoading(false)
+      }
+    }
+  }
 
   const activePortraitJob = (characterId) => {
     return (generationQueue || []).find(
@@ -946,15 +613,36 @@ export default function ShortFilmEasyMode({
     })
 
     if (storySuggestResult.characters.length > 0) {
-      const normalizedChars = storySuggestResult.characters.map((c, i) => ({
-        id: `char-${Date.now()}-${i}`,
-        name: c.name || `Character ${i + 1}`,
-        slug: c.slug || `character_${i + 1}`,
-        role: c.role || 'Lead',
-        visualNotes: c.visualNotes || '',
-        voicePreset: c.voiceNotes || 'George',
-        referenceAssetId: '',
-      }))
+      // The LLM returns voiceNotes as a free-text description, which is NOT a valid
+      // ElevenLabs voice. Keep the description in voiceNotes and assign a valid,
+      // gender-aware voicePreset from the bundled options so TTS won't fail validation.
+      const femaleVoices = ELEVENLABS_VOICE_OPTIONS.filter((v) => v.includes('female'))
+      const maleVoices = ELEVENLABS_VOICE_OPTIONS.filter((v) => v.includes('(male'))
+      const normalizedChars = storySuggestResult.characters.map((c, i) => {
+        const provided = String(c.voicePreset || c.voice || '').trim()
+        const notes = String(c.voiceNotes || '')
+        const lower = notes.toLowerCase()
+        let voicePreset
+        if (ELEVENLABS_VOICE_OPTIONS.includes(provided)) {
+          voicePreset = provided
+        } else if (/\b(female|woman|girl|she|her|feminine)\b/.test(lower)) {
+          voicePreset = femaleVoices[i % femaleVoices.length] || 'Laura (female, american)'
+        } else if (/\b(male|man|boy|he|him|his|masculine)\b/.test(lower)) {
+          voicePreset = maleVoices[i % maleVoices.length] || 'Roger (male, american)'
+        } else {
+          voicePreset = ELEVENLABS_VOICE_OPTIONS[i % ELEVENLABS_VOICE_OPTIONS.length]
+        }
+        return {
+          id: `char-${Date.now()}-${i}`,
+          name: c.name || `Character ${i + 1}`,
+          slug: c.slug || `character_${i + 1}`,
+          role: c.role || 'Lead',
+          visualNotes: c.visualNotes || '',
+          voicePreset,
+          voiceNotes: notes,
+          referenceAssetId: '',
+        }
+      })
       setCharacters(normalizedChars)
     }
 
@@ -995,7 +683,7 @@ export default function ShortFilmEasyMode({
       title: draft.title,
       workflowId,
       kind,
-      prompt: characterGenPrompt[character.id] || buildShortFilmCharacterPrompt(character),
+      prompt: characterGenPrompt[character.id] || buildShortFilmCharacterPrompt(character, draft.creativeDirection),
     })
   }
 
@@ -1029,7 +717,7 @@ export default function ShortFilmEasyMode({
       kind = 'template'
     }
 
-    const defaultPrompt = buildShortFilmLocationPrompt(location, angleLabel)
+    const defaultPrompt = buildShortFilmLocationPrompt(location, angleLabel, draft.creativeDirection)
     const prompt = locationGenPrompt[location.id] || defaultPrompt
 
     await onQueueLocationImage({
@@ -1046,7 +734,6 @@ export default function ShortFilmEasyMode({
   const currentStepIndex = Math.max(0, STEPS.findIndex((entry) => entry.id === draft.step))
   const currentVoiceWorkflow = VOICE_WORKFLOW_OPTIONS.find((option) => option.id === draft.voiceWorkflow) || VOICE_WORKFLOW_OPTIONS[0]
 
-  const updateDraft = (patch) => setDraft((prev) => ({ ...prev, ...patch }))
   const goNext = () => {
     const nextStep = STEPS[Math.min(STEPS.length - 1, currentStepIndex + 1)]
     if (nextStep) updateDraft({ step: nextStep.id })
@@ -1054,58 +741,6 @@ export default function ShortFilmEasyMode({
   const goBack = () => {
     const nextStep = STEPS[Math.max(0, currentStepIndex - 1)]
     if (nextStep) updateDraft({ step: nextStep.id })
-  }
-
-  const updateCharacter = (id, patch) => {
-    setCharacters((prev) => prev.map((character) => (
-      character.id === id ? { ...character, ...patch } : character
-    )))
-  }
-
-  const addCharacter = () => {
-    setCharacters((prev) => [
-      ...prev,
-      {
-        id: `character-${Date.now()}`,
-        slug: `character_${prev.length + 1}`,
-        name: `Character ${prev.length + 1}`,
-        role: 'Supporting',
-        visualNotes: '',
-        referenceAssetId: '',
-        voicePreset: 'Roger (male, american)',
-        voiceNotes: '',
-      },
-    ])
-  }
-
-  const removeCharacter = (id) => {
-    setCharacters((prev) => (prev.length <= 1 ? prev : prev.filter((character) => character.id !== id)))
-  }
-
-  const updateLocation = (id, patch) => {
-    setLocations((prev) => prev.map((location) => (
-      location.id === id ? { ...location, ...patch } : location
-    )))
-  }
-
-  const addLocation = () => {
-    setLocations((prev) => [
-      ...prev,
-      {
-        id: `location-${Date.now()}`,
-        slug: `location_${prev.length + 1}`,
-        name: `Location ${prev.length + 1}`,
-        description: '',
-        heroAssetId: '',
-        wideAssetId: '',
-        reverseAssetId: '',
-        detailAssetId: '',
-      },
-    ])
-  }
-
-  const removeLocation = (id) => {
-    setLocations((prev) => (prev.length <= 1 ? prev : prev.filter((location) => location.id !== id)))
   }
 
   const copyBrief = async () => {
@@ -1129,17 +764,8 @@ export default function ShortFilmEasyMode({
   }
 
   const clearShotPlan = () => {
-    setShotPlan([])
-    setEditingShotId('')
+    clearShotPlanShots()
     setSelectedVideoShotId('')
-  }
-
-  const updateShotPlanShot = (shotId, patch) => {
-    const normalizedShotId = String(shotId || '')
-    if (!normalizedShotId) return
-    setShotPlan((prev) => prev.map((shot) => (
-      shot.id === normalizedShotId ? { ...shot, ...patch } : shot
-    )))
   }
 
   const queueVoices = async () => {
@@ -1160,10 +786,43 @@ export default function ShortFilmEasyMode({
         voiceWorkflow: draft.voiceWorkflow,
         dialogueLines,
         characters,
+        narratorVoice: draft.narratorVoice,
+        voiceOverrides: voiceLineOverrides,
       })
       setVoiceStatus(result?.message || 'Voice queue updated.')
     } catch (error) {
       setVoiceStatus(error?.message || 'Could not queue voices.')
+    }
+  }
+
+  const revoiceLine = async (line, voiceOverride = '') => {
+    if (typeof onQueueVoices !== 'function') {
+      setVoiceStatus('Voice queue is not available in this build yet.')
+      return
+    }
+    if (draft.voiceWorkflow !== 'text_to_speech') {
+      setVoiceStatus('Switch to Text to Speech to re-voice a single line.')
+      return
+    }
+    const preset = String(voiceOverride || voiceLineOverrides[line.id] || '').trim()
+    setRevoicingLineId(line.id)
+    setVoiceStatus(`Re-voicing ${line.speaker}...`)
+    try {
+      const result = await onQueueVoices({
+        title: draft.title,
+        voiceWorkflow: draft.voiceWorkflow,
+        dialogueLines,
+        characters,
+        narratorVoice: draft.narratorVoice,
+        dialogueIds: [line.id],
+        voiceOverrides: preset ? { [line.id]: preset } : voiceLineOverrides,
+        force: true,
+      })
+      setVoiceStatus(result?.message || 'Re-voice queued.')
+    } catch (error) {
+      setVoiceStatus(error?.message || 'Could not re-voice line.')
+    } finally {
+      setRevoicingLineId('')
     }
   }
 
@@ -1190,12 +849,48 @@ export default function ShortFilmEasyMode({
         shotPlan: plan,
         characters,
         locations,
+        creativeDirection: draft.creativeDirection,
         resolution: outputResolution,
         fps: draft.videoFps,
       })
       setKeyframeStatus(result?.message || 'Keyframe queue updated.')
     } catch (error) {
       setKeyframeStatus(error?.message || 'Could not queue keyframes.')
+    }
+  }
+
+  const requeueKeyframe = async (shot) => {
+    if (typeof onQueueKeyframes !== 'function') {
+      setKeyframeStatus('Keyframe queue is not available in this build yet.')
+      return
+    }
+    const plan = shotPlan.length > 0
+      ? shotPlan
+      : createShotPlan({ screenplay: draft.screenplay, characters, locations, runtimeSeconds: draft.runtimeSeconds })
+    const shotId = String(shot?.id || '')
+    if (!shotId) return
+    const override = String(keyframePromptOverrides[shotId] || '').trim()
+    setRequeuingKeyframeShotId(shotId)
+    setKeyframeStatus(`Regenerating keyframe for ${shot.title || shotId}...`)
+    try {
+      const result = await onQueueKeyframes({
+        title: draft.title,
+        keyframeWorkflow: draft.keyframeWorkflow,
+        shotPlan: plan,
+        characters,
+        locations,
+        creativeDirection: draft.creativeDirection,
+        resolution: outputResolution,
+        fps: draft.videoFps,
+        shotIds: [shotId],
+        promptOverrides: override ? { [shotId]: override } : {},
+        force: true,
+      })
+      setKeyframeStatus(result?.message || 'Keyframe regeneration queued.')
+    } catch (error) {
+      setKeyframeStatus(error?.message || 'Could not regenerate keyframe.')
+    } finally {
+      setRequeuingKeyframeShotId('')
     }
   }
 
@@ -1222,7 +917,9 @@ export default function ShortFilmEasyMode({
         dialogueLines,
         characters,
         locations,
-        resolution: outputResolution,
+        creativeDirection: draft.creativeDirection,
+        videoWorkflow: draft.videoWorkflow,
+        resolution: videoOutputResolution,
         fps: draft.videoFps,
       })
       setVideoStatus(result?.message || 'Video queue updated.')
@@ -1254,6 +951,7 @@ export default function ShortFilmEasyMode({
       location: context.location,
       dialogue: context.dialogue,
       usesAudio: context.usesAudio,
+      creativeDirection: draft.creativeDirection,
     })
   }
 
@@ -1299,7 +997,9 @@ export default function ShortFilmEasyMode({
         dialogueLines,
         characters,
         locations,
-        resolution: outputResolution,
+        creativeDirection: draft.creativeDirection,
+        videoWorkflow: draft.videoWorkflow,
+        resolution: videoOutputResolution,
         fps: draft.videoFps,
         shotIds: [shotId],
         promptOverrides: { [shotId]: getEditableVideoPrompt(shot) },
@@ -1310,6 +1010,104 @@ export default function ShortFilmEasyMode({
       setVideoStatus(error?.message || 'Could not queue selected shot.')
     }
   }
+
+  const assemblePlan = shotPlan.length > 0
+    ? shotPlan
+    : createShotPlan({ screenplay: draft.screenplay, characters, locations, runtimeSeconds: draft.runtimeSeconds })
+  const readyVideoCount = assemblePlan.filter((shot) => (
+    videoAssetByShotId.get(shot.id) || videoJobByShotId.get(shot.id)?.status === 'done'
+  )).length
+
+  const handleAssemble = async () => {
+    if (typeof onAssemble !== 'function') {
+      setAssembleStatus('Timeline assembly is not available in this build yet.')
+      return
+    }
+    if (assemblePlan.length === 0) {
+      setAssembleStatus('Generate a shot plan and at least one video before assembling.')
+      return
+    }
+    if (readyVideoCount === 0) {
+      setAssembleStatus('Generate at least one shot video before assembling the timeline.')
+      return
+    }
+    setIsAssembling(true)
+    setAssembleResult(null)
+    setAssembleStatus('Assembling the short-film timeline...')
+    try {
+      const result = await onAssemble({
+        title: draft.title,
+        shotPlan: assemblePlan,
+        characters,
+        locations,
+        dialogueLines,
+        resolution: outputResolution,
+        fps: draft.videoFps,
+      })
+      setAssembleResult(result || null)
+      setAssembleStatus(result?.message || (result?.ok === false ? 'Could not assemble the timeline.' : 'Timeline assembled.'))
+    } catch (error) {
+      setAssembleResult(null)
+      setAssembleStatus(error?.message || 'Could not assemble the timeline.')
+    } finally {
+      setIsAssembling(false)
+    }
+  }
+
+  const openEditorTab = () => {
+    if (typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('comfystudio-open-editor-tab'))
+    }
+  }
+
+  // Per-step completion derived from real data: 'complete' | 'partial' | 'empty'.
+  // Drives the step-tab badges, the progress bar, and the soft advance hint.
+  const getStepStatus = (stepId) => {
+    switch (stepId) {
+      case 'story':
+        return (draft.title.trim() && draft.premise.trim())
+          ? 'complete'
+          : (draft.title.trim() || draft.premise.trim()) ? 'partial' : 'empty'
+      case 'characters': {
+        const withRef = characters.filter((c) => c.referenceAssetId).length
+        return characters.length > 0 && withRef === characters.length
+          ? 'complete'
+          : withRef > 0 ? 'partial' : 'empty'
+      }
+      case 'locations': {
+        const withRef = locations.filter((l) => l.heroAssetId || l.wideAssetId || l.reverseAssetId || l.detailAssetId).length
+        return locations.length > 0 && withRef === locations.length
+          ? 'complete'
+          : withRef > 0 ? 'partial' : 'empty'
+      }
+      case 'script':
+        return (dialogueLines.length > 0 || shotPlan.length > 0)
+          ? 'complete'
+          : draft.screenplay.trim() ? 'partial' : 'empty'
+      case 'voices': {
+        if (dialogueLines.length === 0) return 'complete'
+        const ready = dialogueLines.filter((l) => voiceAssetByDialogueId.get(l.id)).length
+        return ready === dialogueLines.length ? 'complete' : ready > 0 ? 'partial' : 'empty'
+      }
+      case 'shotPlan':
+        return shotPlan.length > 0 ? 'complete' : 'empty'
+      case 'keyframes': {
+        if (assemblePlan.length === 0) return 'empty'
+        const ready = assemblePlan.filter((s) => keyframeAssetByShotId.get(s.id)).length
+        return ready === assemblePlan.length ? 'complete' : ready > 0 ? 'partial' : 'empty'
+      }
+      case 'videos': {
+        if (assemblePlan.length === 0) return 'empty'
+        return readyVideoCount === assemblePlan.length ? 'complete' : readyVideoCount > 0 ? 'partial' : 'empty'
+      }
+      case 'assemble':
+        return assembleResult?.ok ? 'complete' : readyVideoCount > 0 ? 'partial' : 'empty'
+      default:
+        return 'empty'
+    }
+  }
+
+  const completedStepCount = STEPS.filter((entry) => getStepStatus(entry.id) === 'complete').length
 
   const renderStoryStep = () => (
     <div className="space-y-4">
@@ -1885,9 +1683,60 @@ export default function ShortFilmEasyMode({
       <div>
         <h2 className="text-lg font-semibold text-sf-text-primary">Write or paste the script.</h2>
         <p className="mt-1 text-sm text-sf-text-secondary">
-          Copy the brief into an LLM, paste the returned screenplay here, then generate a coverage review.
+          Let Velorn write the screenplay from the brief, or copy the brief into your own LLM and paste the result. Either way, the script becomes the source of truth.
         </p>
       </div>
+
+      {/* AI Screenwriter — generates the screenplay in-app from the brief. */}
+      <div className="rounded-xl border border-sf-accent/30 bg-sf-accent/5 p-4 space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <Wand2 className="h-5 w-5 text-sf-accent animate-pulse" />
+            <h3 className="text-sm font-semibold text-sf-text-primary">AI Screenwriter</h3>
+          </div>
+          <div className="flex gap-2">
+            <button
+              type="button"
+              onClick={() => setScriptGenProvider('cloud')}
+              className={`px-2.5 py-1 text-xs rounded border transition-colors ${scriptGenProvider === 'cloud' ? 'bg-sf-accent/20 border-sf-accent text-sf-accent' : 'bg-sf-dark-800 border-sf-dark-700 text-sf-text-muted hover:border-sf-dark-600'}`}
+            >
+              Cloud (Gemini)
+            </button>
+            <button
+              type="button"
+              onClick={() => setScriptGenProvider('local')}
+              className={`px-2.5 py-1 text-xs rounded border transition-colors ${scriptGenProvider === 'local' ? 'bg-sf-accent/20 border-sf-accent text-sf-accent' : 'bg-sf-dark-800 border-sf-dark-700 text-sf-text-muted hover:border-sf-dark-600'}`}
+            >
+              Local (LM Studio)
+            </button>
+          </div>
+        </div>
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <p className="text-xs text-sf-text-muted">
+            Generates a full screenplay and structured shot plan from your premise, cast, and locations, then drops it into the editor below. You can still edit it by hand.
+          </p>
+          <button
+            type="button"
+            onClick={handleGenerateScript}
+            disabled={scriptGenLoading}
+            className="inline-flex items-center gap-1.5 rounded-lg bg-sf-accent px-4 py-1.5 text-xs font-semibold text-white hover:bg-sf-accent-hover disabled:bg-sf-dark-700 disabled:text-sf-text-muted"
+          >
+            {scriptGenLoading ? (
+              <>
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                <span>Writing...</span>
+              </>
+            ) : (
+              <>
+                <Wand2 className="h-3.5 w-3.5" />
+                <span>Write Script with AI</span>
+              </>
+            )}
+          </button>
+        </div>
+        {scriptGenError && <p className="text-xs font-medium text-red-400">{scriptGenError}</p>}
+      </div>
+
       <div className="grid gap-3 lg:grid-cols-2">
         <div className="rounded-xl border border-sf-dark-700 bg-sf-dark-900/80 p-4">
           <div className="flex items-center justify-between gap-3">
@@ -1938,35 +1787,64 @@ export default function ShortFilmEasyMode({
     </div>
   )
 
-  const renderVoicesStep = () => (
+  const renderVoicesStep = () => {
+    const hasNarration = dialogueLines.some((line) => line.isNarration || line.slug === 'narrator')
+    return (
     <div className="space-y-4">
       <div>
         <h2 className="text-lg font-semibold text-sf-text-primary">Generate character voices.</h2>
         <p className="mt-1 text-sm text-sf-text-secondary">
-          Dialogue lines are routed through each character voice profile. Text to Speech creates one editable audio clip per line.
+          Dialogue lines are routed through each character voice profile. Text to Speech creates one editable audio clip per line. Preview each clip below and re-voice any line that needs a different read.
         </p>
       </div>
       <div className="grid gap-3 lg:grid-cols-[0.9fr_1.1fr]">
         <div className="rounded-xl border border-sf-dark-700 bg-sf-dark-900/80 p-4">
           <FieldLabel>Audio workflow</FieldLabel>
           <div className="mt-2 space-y-2">
-            {VOICE_WORKFLOW_OPTIONS.map((option) => (
-              <button
-                key={option.id}
-                type="button"
-                onClick={() => updateDraft({ voiceWorkflow: option.id })}
-                className={`w-full rounded-lg border p-3 text-left transition-colors ${buttonClass(draft.voiceWorkflow === option.id)}`}
-              >
-                <div className="flex items-center gap-2 text-sm font-semibold">
-                  <Volume2 className="h-4 w-4 text-sf-accent" />
-                  {option.label}
-                </div>
-                <div className="mt-1 text-xs text-sf-text-muted">{option.helper}</div>
-              </button>
-            ))}
+            {VOICE_WORKFLOW_OPTIONS.map((option) => {
+              const isWired = option.id === 'text_to_speech'
+              return (
+                <button
+                  key={option.id}
+                  type="button"
+                  disabled={!isWired}
+                  onClick={() => isWired && updateDraft({ voiceWorkflow: option.id })}
+                  className={`w-full rounded-lg border p-3 text-left transition-colors ${buttonClass(draft.voiceWorkflow === option.id)} ${!isWired ? 'cursor-not-allowed opacity-50' : ''}`}
+                >
+                  <div className="flex items-center justify-between gap-2 text-sm font-semibold">
+                    <span className="flex items-center gap-2">
+                      <Volume2 className="h-4 w-4 text-sf-accent" />
+                      {option.label}
+                    </span>
+                    {!isWired && <span className="rounded-full border border-sf-dark-600 px-2 py-0.5 text-[9px] uppercase tracking-wide text-sf-text-muted">Soon</span>}
+                  </div>
+                  <div className="mt-1 text-xs text-sf-text-muted">{option.helper}</div>
+                </button>
+              )
+            })}
           </div>
+
+          {hasNarration && (
+            <div className="mt-3">
+              <FieldLabel>Narrator voice</FieldLabel>
+              <select
+                value={draft.narratorVoice}
+                onChange={(event) => updateDraft({ narratorVoice: event.target.value })}
+                className="mt-1 w-full rounded-lg border border-sf-dark-700 bg-sf-dark-950 px-3 py-2 text-xs text-sf-text-primary outline-none focus:border-sf-accent"
+              >
+                {draft.narratorVoice && !ELEVENLABS_VOICE_OPTIONS.includes(draft.narratorVoice) && (
+                  <option value={draft.narratorVoice}>{draft.narratorVoice}</option>
+                )}
+                {ELEVENLABS_VOICE_OPTIONS.map((option) => (
+                  <option key={option} value={option}>{option}</option>
+                ))}
+              </select>
+              <p className="mt-1 text-[10px] text-sf-text-muted">Used for NARRATOR: / VO: lines that are not tied to an on-screen character.</p>
+            </div>
+          )}
+
           <div className="mt-3 rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-3 py-2 text-xs text-emerald-100">
-            Text to Speech is wired to the ElevenLabs ComfyUI workflow. The other voice modes are placeholders for later.
+            Text to Speech is wired to the ElevenLabs ComfyUI workflow. Multi-speaker Text to Dialogue and Speech to Speech are coming later.
           </div>
         </div>
 
@@ -1989,37 +1867,77 @@ export default function ShortFilmEasyMode({
           <div className="mt-3 max-h-[420px] space-y-2 overflow-auto pr-1">
             {dialogueLines.length === 0 ? (
               <div className="rounded-lg border border-dashed border-sf-dark-600 bg-sf-dark-950 px-3 py-6 text-center text-xs text-sf-text-muted">
-                No dialogue detected yet. Use CHARACTER: "line" or screenplay speaker blocks.
+                No dialogue detected yet. Use CHARACTER: "line", NARRATOR: "line", or screenplay speaker blocks.
               </div>
             ) : dialogueLines.map((line, index) => {
-              const character = characters.find((entry) => entry.slug === line.slug)
+              const isNarration = line.isNarration || line.slug === 'narrator'
+              const character = isNarration ? null : characters.find((entry) => entry.slug === line.slug)
               const voiceJob = voiceJobByDialogueId.get(line.id)
-              const voiceJobLabel = voiceJob?.status === 'done'
+              const voiceAsset = voiceAssetByDialogueId.get(line.id)
+              const voiceAssetUrl = getAssetUrl(voiceAsset)
+              const voiceJobLabel = (voiceAsset || voiceJob?.status === 'done')
                 ? 'voice ready'
                 : voiceJob?.status === 'error'
                   ? 'failed'
                   : voiceJob?.status
                     ? voiceJob.status
                     : ''
-              const voiceJobClass = voiceJob?.status === 'done'
+              const voiceJobClass = voiceJobLabel === 'voice ready'
                 ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-200'
-                : voiceJob?.status === 'error'
+                : voiceJobLabel === 'failed'
                   ? 'border-red-500/40 bg-red-500/10 text-red-200'
                   : 'border-sf-accent/40 bg-sf-accent/10 text-sf-accent'
+              const defaultPreset = isNarration
+                ? draft.narratorVoice
+                : (character?.voicePreset || 'Roger (male, american)')
+              const linePreset = voiceLineOverrides[line.id] ?? defaultPreset
+              const isRevoicing = revoicingLineId === line.id
               return (
                 <div key={line.id} className="rounded-lg border border-sf-dark-700 bg-sf-dark-950 p-3">
                   <div className="flex items-center justify-between gap-3">
-                    <div className="text-xs font-semibold text-sf-text-primary">{index + 1}. {line.speaker}</div>
+                    <div className="flex items-center gap-2 text-xs font-semibold text-sf-text-primary">
+                      {index + 1}. {line.speaker}
+                      {isNarration && <span className="rounded-full border border-pink-400/40 bg-pink-500/10 px-2 py-0.5 text-[9px] uppercase tracking-wide text-pink-200">Narration</span>}
+                    </div>
                     <div className="flex flex-wrap justify-end gap-1.5">
                       {voiceJobLabel && (
                         <span className={`rounded-full border px-2 py-0.5 text-[10px] ${voiceJobClass}`}>
                           {voiceJobLabel}
                         </span>
                       )}
-                      <span className="rounded-full border border-sf-dark-600 px-2 py-0.5 text-[10px] text-sf-text-muted">{character?.voicePreset || currentVoiceWorkflow.label}</span>
                     </div>
                   </div>
                   <p className="mt-2 text-xs leading-relaxed text-sf-text-secondary">"{line.text}"</p>
+
+                  {voiceAssetUrl && (
+                    <audio controls preload="none" src={voiceAssetUrl} className="mt-2 h-8 w-full">
+                      <track kind="captions" />
+                    </audio>
+                  )}
+
+                  <div className="mt-2 flex items-center gap-2">
+                    <select
+                      value={linePreset}
+                      onChange={(event) => setVoiceLineOverrides((prev) => ({ ...prev, [line.id]: event.target.value }))}
+                      className="flex-1 rounded-lg border border-sf-dark-700 bg-sf-dark-950 px-2 py-1 text-[11px] text-sf-text-primary outline-none focus:border-sf-accent"
+                    >
+                      {linePreset && !ELEVENLABS_VOICE_OPTIONS.includes(linePreset) && (
+                        <option value={linePreset}>{linePreset}</option>
+                      )}
+                      {ELEVENLABS_VOICE_OPTIONS.map((option) => (
+                        <option key={option} value={option}>{option}</option>
+                      ))}
+                    </select>
+                    <button
+                      type="button"
+                      onClick={() => revoiceLine(line)}
+                      disabled={isRevoicing || draft.voiceWorkflow !== 'text_to_speech'}
+                      className="inline-flex items-center gap-1 rounded-lg border border-sf-dark-600 bg-sf-dark-800 px-2.5 py-1 text-[11px] font-semibold text-sf-text-secondary hover:border-sf-dark-500 hover:text-sf-text-primary disabled:cursor-not-allowed disabled:opacity-50"
+                    >
+                      {isRevoicing ? <Loader2 className="h-3 w-3 animate-spin" /> : <Mic className="h-3 w-3" />}
+                      {voiceAsset ? 'Re-voice' : 'Voice'}
+                    </button>
+                  </div>
                 </div>
               )
             })}
@@ -2027,7 +1945,8 @@ export default function ShortFilmEasyMode({
         </div>
       </div>
     </div>
-  )
+    )
+  }
 
   const renderShotPlanStep = () => (
     <div className="space-y-4">
@@ -2065,146 +1984,15 @@ export default function ShortFilmEasyMode({
         <Stat label="Locations" value={locations.length || 0} />
       </div>
 
-      <div className="space-y-2">
-        {shotPlan.length === 0 ? (
-          <div className="rounded-xl border border-dashed border-sf-dark-600 bg-sf-dark-900/80 px-4 py-8 text-center text-sm text-sf-text-muted">
-            Generate a shot plan after pasting the screenplay.
-          </div>
-        ) : shotPlan.map((shot, index) => {
-          const location = locations.find((entry) => entry.slug === shot.locationSlug)
-          const character = characters.find((entry) => entry.slug === shot.characterSlug)
-          const dialogue = dialogueLines.find((entry) => entry.id === shot.dialogueId)
-          const isEditing = editingShotId === shot.id
-          return (
-            <div key={shot.id} className="rounded-xl border border-sf-dark-700 bg-sf-dark-900/80 p-4">
-              <div className="flex flex-col gap-2 sm:flex-row sm:items-start sm:justify-between">
-                <div>
-                  <div className="text-[10px] uppercase tracking-wide text-sf-text-muted">Shot {index + 1} / {shot.scene}</div>
-                  <h3 className="mt-1 font-semibold text-sf-text-primary">{shot.title}</h3>
-                  <div className="mt-2 flex flex-wrap gap-1.5 text-[10px]">
-                    <span className="rounded-full border border-sf-dark-600 px-2 py-0.5 text-sf-text-muted">{shot.type}</span>
-                    <span className="rounded-full border border-sf-dark-600 px-2 py-0.5 text-sf-text-muted">{location?.name || shot.locationSlug}</span>
-                    <span className="rounded-full border border-sf-dark-600 px-2 py-0.5 text-sf-text-muted">{shot.duration}s</span>
-                    {character && <span className="rounded-full border border-sf-accent/50 px-2 py-0.5 text-sf-accent">{character.name}</span>}
-                  </div>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => setEditingShotId(isEditing ? '' : shot.id)}
-                  className="inline-flex items-center justify-center gap-2 rounded-lg border border-sf-dark-700 px-3 py-1.5 text-xs text-sf-text-secondary hover:border-sf-dark-500 hover:text-sf-text-primary"
-                >
-                  <Edit3 className="h-3.5 w-3.5" />
-                  {isEditing ? 'Done' : 'Edit'}
-                </button>
-              </div>
-              {isEditing && (
-                <div className="mt-4 border-t border-sf-dark-700 pt-4">
-                  <div className="grid gap-3 md:grid-cols-2 xl:grid-cols-4">
-                    <label className="block">
-                      <FieldLabel>Shot title</FieldLabel>
-                      <input
-                        value={shot.title || ''}
-                        onChange={(event) => updateShotPlanShot(shot.id, { title: event.target.value })}
-                        className="mt-1 w-full rounded-lg border border-sf-dark-700 bg-sf-dark-950 px-3 py-2 text-xs text-sf-text-primary outline-none focus:border-sf-accent"
-                      />
-                    </label>
-                    <label className="block">
-                      <FieldLabel>Shot type</FieldLabel>
-                      <input
-                        value={shot.type || ''}
-                        onChange={(event) => updateShotPlanShot(shot.id, { type: event.target.value })}
-                        className="mt-1 w-full rounded-lg border border-sf-dark-700 bg-sf-dark-950 px-3 py-2 text-xs text-sf-text-primary outline-none focus:border-sf-accent"
-                      />
-                    </label>
-                    <label className="block">
-                      <FieldLabel>Duration</FieldLabel>
-                      <input
-                        type="number"
-                        min="1"
-                        max="30"
-                        value={shot.duration || 4}
-                        onChange={(event) => updateShotPlanShot(shot.id, { duration: Math.max(1, Math.min(30, Number(event.target.value) || 1)) })}
-                        className="mt-1 w-full rounded-lg border border-sf-dark-700 bg-sf-dark-950 px-3 py-2 text-xs text-sf-text-primary outline-none focus:border-sf-accent"
-                      />
-                    </label>
-                    <label className="block">
-                      <FieldLabel>Location</FieldLabel>
-                      <select
-                        value={shot.locationSlug || ''}
-                        onChange={(event) => updateShotPlanShot(shot.id, { locationSlug: event.target.value })}
-                        className="mt-1 w-full rounded-lg border border-sf-dark-700 bg-sf-dark-950 px-3 py-2 text-xs text-sf-text-primary outline-none focus:border-sf-accent"
-                      >
-                        {locations.map((entry) => (
-                          <option key={entry.slug} value={entry.slug}>{entry.name}</option>
-                        ))}
-                      </select>
-                    </label>
-                  </div>
-                  <div className="mt-3 grid gap-3 md:grid-cols-2">
-                    <label className="block">
-                      <FieldLabel>Character reference</FieldLabel>
-                      <select
-                        value={shot.characterSlug || ''}
-                        onChange={(event) => updateShotPlanShot(shot.id, { characterSlug: event.target.value })}
-                        className="mt-1 w-full rounded-lg border border-sf-dark-700 bg-sf-dark-950 px-3 py-2 text-xs text-sf-text-primary outline-none focus:border-sf-accent"
-                      >
-                        <option value="">No specific character</option>
-                        {characters.map((entry) => (
-                          <option key={entry.slug} value={entry.slug}>{entry.name}</option>
-                        ))}
-                      </select>
-                    </label>
-                    <label className="block">
-                      <FieldLabel>Dialogue audio</FieldLabel>
-                      <select
-                        value={shot.dialogueId || ''}
-                        onChange={(event) => updateShotPlanShot(shot.id, { dialogueId: event.target.value })}
-                        className="mt-1 w-full rounded-lg border border-sf-dark-700 bg-sf-dark-950 px-3 py-2 text-xs text-sf-text-primary outline-none focus:border-sf-accent"
-                      >
-                        <option value="">No dialogue audio</option>
-                        {dialogueLines.map((line) => (
-                          <option key={line.id} value={line.id}>{line.speaker}: {line.text}</option>
-                        ))}
-                      </select>
-                    </label>
-                  </div>
-                  <div className="mt-3 grid gap-3 lg:grid-cols-2">
-                    <label className="block">
-                      <FieldLabel>Keyframe prompt</FieldLabel>
-                      <textarea
-                        value={shot.keyframe || ''}
-                        onChange={(event) => updateShotPlanShot(shot.id, { keyframe: event.target.value })}
-                        rows={5}
-                        className="mt-1 w-full resize-y rounded-lg border border-sf-dark-700 bg-sf-dark-950 px-3 py-2 text-xs leading-relaxed text-sf-text-primary outline-none focus:border-sf-accent"
-                      />
-                    </label>
-                    <label className="block">
-                      <FieldLabel>Motion prompt</FieldLabel>
-                      <textarea
-                        value={shot.motion || ''}
-                        onChange={(event) => updateShotPlanShot(shot.id, { motion: event.target.value })}
-                        rows={5}
-                        className="mt-1 w-full resize-y rounded-lg border border-sf-dark-700 bg-sf-dark-950 px-3 py-2 text-xs leading-relaxed text-sf-text-primary outline-none focus:border-sf-accent"
-                      />
-                    </label>
-                  </div>
-                </div>
-              )}
-              {dialogue && <p className="mt-3 text-xs text-sf-text-secondary">Dialogue audio: "{dialogue.text}"</p>}
-              <div className="mt-3 grid gap-3 lg:grid-cols-2">
-                <div className="rounded-lg border border-sf-dark-700 bg-sf-dark-950 p-3">
-                  <FieldLabel>Keyframe prompt</FieldLabel>
-                  <p className="mt-1 text-xs leading-relaxed text-sf-text-secondary">{shot.keyframe}</p>
-                </div>
-                <div className="rounded-lg border border-sf-dark-700 bg-sf-dark-950 p-3">
-                  <FieldLabel>Motion prompt</FieldLabel>
-                  <p className="mt-1 text-xs leading-relaxed text-sf-text-secondary">{shot.motion}</p>
-                </div>
-              </div>
-            </div>
-          )
-        })}
-      </div>
+      <ShortFilmSceneBoard
+        shotPlan={shotPlan}
+        onShotPlanChange={setShotPlan}
+        onUpdateShot={updateShotPlanShot}
+        locations={locations}
+        characters={characters}
+        dialogueLines={dialogueLines}
+        keyframeAssetByShotId={keyframeAssetByShotId}
+      />
     </div>
   )
 
@@ -2245,6 +2033,31 @@ export default function ShortFilmEasyMode({
             </button>
           ))}
         </div>
+        {customKeyframeSelected && (
+          <div className="mt-3">
+            <CustomWorkflowSlotCard
+              kind="keyframe"
+              workflowName={String(customKeyframeWorkflow?.name || '').trim()}
+              workflowLoaded={customKeyframeLoaded}
+              validation={customKeyframeValidationState}
+              canOpenInComfyUi={!customKeyframeLoaded || Boolean(customKeyframeValidationState.ok)}
+              onOpenInComfyUi={onOpenCustomKeyframeWorkflowInComfyUi}
+              onImportJson={onImportCustomKeyframeWorkflow}
+              onClear={onClearCustomKeyframeWorkflow}
+              onPickLibrary={(id) => onUseCustomLibraryWorkflow?.(id, 'keyframe')}
+              bridgeStatus={customWorkflowBridgeStatus}
+              bridgeBusy={customWorkflowBridgeBusy}
+              bridgeIntro="Adds a Send to Velorn button inside ComfyUI. Import JSON stays available as the fallback."
+              onInstallBridge={onInstallCustomWorkflowBridge}
+              onCheckBridge={onCheckCustomWorkflowBridge}
+            />
+          </div>
+        )}
+        {customKeyframeSelected && !customKeyframeValidationState.ok && (
+          <div className="mt-3 rounded-lg border border-amber-400/30 bg-amber-400/10 p-3 text-xs text-amber-100">
+            {customKeyframeValidationState.message || 'Load and validate a custom keyframe workflow before creating keyframes.'}
+          </div>
+        )}
       </div>
 
       {keyframeStatus && (
@@ -2281,7 +2094,23 @@ export default function ShortFilmEasyMode({
                   <img src={keyframeAssetUrl} alt={getAssetName(keyframeAsset)} className="h-full w-full object-cover" />
                 </div>
               )}
-              <p className="mt-2 text-xs leading-relaxed text-sf-text-secondary">{shot.keyframe}</p>
+              <textarea
+                value={keyframePromptOverrides[shot.id] ?? shot.keyframe ?? ''}
+                onChange={(event) => setKeyframePromptOverrides((prev) => ({ ...prev, [shot.id]: event.target.value }))}
+                rows={3}
+                className="mt-2 w-full resize-y rounded-lg border border-sf-dark-700 bg-sf-dark-950 px-2 py-1.5 text-[11px] leading-relaxed text-sf-text-secondary outline-none focus:border-sf-accent"
+              />
+              <div className="mt-2 flex justify-end">
+                <button
+                  type="button"
+                  onClick={() => requeueKeyframe(shot)}
+                  disabled={requeuingKeyframeShotId === String(shot.id)}
+                  className="inline-flex items-center gap-1 rounded-lg border border-sf-dark-600 bg-sf-dark-800 px-2.5 py-1 text-[11px] font-semibold text-sf-text-secondary hover:border-sf-dark-500 hover:text-sf-text-primary disabled:cursor-not-allowed disabled:opacity-50"
+                >
+                  {requeuingKeyframeShotId === String(shot.id) ? <Loader2 className="h-3 w-3 animate-spin" /> : <Wand2 className="h-3 w-3" />}
+                  {keyframeAsset ? 'Regenerate' : 'Generate'}
+                </button>
+              </div>
             </div>
           )
         })}
@@ -2310,7 +2139,7 @@ export default function ShortFilmEasyMode({
           <div>
             <h2 className="text-lg font-semibold text-sf-text-primary">Generate shot videos.</h2>
             <p className="mt-1 text-sm text-sf-text-secondary">
-              LTX 2.3 uses each approved keyframe as the first frame. Dialogue shots use the matching generated voice clip when it exists.
+              {selectedVideoWorkflowOption.label} uses each approved keyframe as the first frame. Dialogue shots use the matching generated voice clip when it exists.
             </p>
           </div>
           <button
@@ -2324,18 +2153,69 @@ export default function ShortFilmEasyMode({
         </div>
 
         <div className="grid gap-3 md:grid-cols-3">
-          <Stat label="Video model" value="LTX 2.3" />
+          <Stat
+            label="Video model"
+            value={customVideoSelected && String(customVideoWorkflow?.name || '').trim()
+              ? customVideoWorkflow.name
+              : selectedVideoWorkflowOption.label}
+          />
           <Stat label="Ready videos" value={`${readyCount}/${plan.length || 0}`} />
           <Stat label="FPS" value={draft.videoFps} />
+        </div>
+
+        <div className="rounded-xl border border-sf-dark-700 bg-sf-dark-900/80 p-4">
+          <FieldLabel>Video engine</FieldLabel>
+          <div className="mt-2 grid gap-2 md:grid-cols-2">
+            {SHORT_FILM_VIDEO_WORKFLOW_OPTIONS.map((option) => (
+              <button
+                key={option.id}
+                type="button"
+                onClick={() => updateDraft({ videoWorkflow: option.id })}
+                className={`rounded-lg border p-3 text-left transition-colors ${buttonClass(draft.videoWorkflow === option.id)}`}
+              >
+                <div className="flex items-center justify-between gap-3">
+                  <div className="text-sm font-semibold text-sf-text-primary">{option.label}</div>
+                  <span className="rounded-full border border-sf-dark-600 px-2 py-0.5 text-[10px] text-sf-text-muted">{option.runtimeLabel}</span>
+                </div>
+                <p className="mt-1 text-xs leading-relaxed text-sf-text-muted">{option.description}</p>
+              </button>
+            ))}
+          </div>
+          {customVideoSelected && (
+            <div className="mt-3">
+              <CustomWorkflowSlotCard
+                kind="video"
+                workflowName={String(customVideoWorkflow?.name || '').trim()}
+                workflowLoaded={customVideoLoaded}
+                validation={customVideoValidationState}
+                canOpenInComfyUi={!customVideoLoaded || Boolean(customVideoValidationState.ok)}
+                onOpenInComfyUi={onOpenCustomVideoWorkflowInComfyUi}
+                onImportJson={onImportCustomVideoWorkflow}
+                onClear={onClearCustomVideoWorkflow}
+                onPickLibrary={(id) => onUseCustomLibraryWorkflow?.(id, 'video')}
+                bridgeStatus={customWorkflowBridgeStatus}
+                bridgeBusy={customWorkflowBridgeBusy}
+                bridgeIntro="Open the starter from this video panel before using Send to Velorn so the graph returns to this step."
+                onInstallBridge={onInstallCustomWorkflowBridge}
+                onCheckBridge={onCheckCustomWorkflowBridge}
+              />
+            </div>
+          )}
+          {customVideoSelected && !customVideoValidationState.ok && (
+            <div className="mt-3 rounded-lg border border-amber-400/30 bg-amber-400/10 p-3 text-xs text-amber-100">
+              {customVideoValidationState.message || 'Load and validate a custom video workflow before queueing videos.'}
+            </div>
+          )}
         </div>
 
         <div className="rounded-xl border border-sf-dark-700 bg-sf-dark-900/80 p-4">
           <div className="flex flex-col gap-3 md:flex-row md:items-center md:justify-between">
             <div>
               <FieldLabel>Video render size</FieldLabel>
-              <div className="mt-1 text-sm font-semibold text-sf-text-primary">{outputResolutionLabel}</div>
+              <div className="mt-1 text-sm font-semibold text-sf-text-primary">{videoOutputResolutionLabel}</div>
               <p className="mt-1 text-xs text-sf-text-muted">
-                New LTX 2.3 video jobs use this size. Use 720p for speed, 1080p for cleaner final shots.
+                New {selectedVideoWorkflowOption.label} video jobs use this size. Use 720p for speed, 1080p for cleaner final shots.
+                {draft.videoWorkflow === 'wan22-i2v' && draft.resolutionPreset === '1080p' && ' WAN 2.2 tops out at 720p, so videos render at 720p.'}
               </p>
             </div>
             <div className="grid min-w-[220px] grid-cols-2 gap-2">
@@ -2365,7 +2245,7 @@ export default function ShortFilmEasyMode({
             Routing principle
           </div>
           <p className="mt-2 text-sm leading-relaxed text-sf-text-secondary">
-            Silent shots queue as LTX 2.3 image-to-video. Dialogue shots queue as LTX 2.3 image-and-audio-to-video once their voice clips are ready.
+            Silent shots queue as {selectedVideoWorkflowOption.label} image-to-video. Dialogue shots always queue as LTX 2.3 image-and-audio-to-video once their voice clips are ready, so lip-sync stays intact.
           </p>
         </div>
 
@@ -2516,49 +2396,102 @@ export default function ShortFilmEasyMode({
     )
   }
 
-  const renderAssembleStep = () => (
-    <div className="space-y-4">
-      <div className="flex items-center justify-between gap-3">
-        <div>
-          <h2 className="text-lg font-semibold text-sf-text-primary">Assemble the edit.</h2>
-          <p className="mt-1 text-sm text-sf-text-secondary">
-            When implemented, this creates a named timeline with picture, dialogue, ambience, and sound effect tracks.
-          </p>
+  const renderAssembleStep = () => {
+    const totalShots = assemblePlan.length
+    const dialogueSpeakers = Array.from(new Set(
+      dialogueLines
+        .filter((line) => !(line.isNarration || line.slug === 'narrator'))
+        .map((line) => line.speaker)
+    ))
+    const hasNarration = dialogueLines.some((line) => line.isNarration || line.slug === 'narrator')
+    const plannedTracks = [
+      { name: SHORT_FILM_PICTURE_TRACK_NAME, detail: `${readyVideoCount}/${totalShots} shot videos ready`, tone: 'bg-sf-accent/30 border-sf-accent/40' },
+      ...dialogueSpeakers.map((speaker) => ({
+        name: getShortFilmVoTrackName(speaker),
+        detail: `${dialogueLines.filter((line) => line.speaker === speaker).length} line(s)`,
+        tone: 'bg-emerald-500/20 border-emerald-400/40',
+      })),
+      ...(hasNarration ? [{
+        name: SHORT_FILM_NARRATION_TRACK_NAME,
+        detail: `${dialogueLines.filter((line) => line.isNarration || line.slug === 'narrator').length} narration line(s)`,
+        tone: 'bg-pink-500/20 border-pink-400/40',
+      }] : []),
+      { name: SHORT_FILM_SFX_TRACK_NAME, detail: 'Empty scaffold for room tone / SFX', tone: 'bg-amber-500/20 border-amber-400/40' },
+    ]
+    const assembleDisabled = isAssembling || readyVideoCount === 0 || typeof onAssemble !== 'function'
+    const assembleSucceeded = Boolean(assembleResult?.ok)
+
+    return (
+      <div className="space-y-4">
+        <div className="flex items-center justify-between gap-3">
+          <div>
+            <h2 className="text-lg font-semibold text-sf-text-primary">Assemble the edit.</h2>
+            <p className="mt-1 text-sm text-sf-text-secondary">
+              Builds a named timeline with a picture track, a voice-over track per speaking character, a narration track, and a room-tone / SFX scaffold. Re-running replaces the previous short-film assembly instead of duplicating it.
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={handleAssemble}
+            disabled={assembleDisabled}
+            className="inline-flex items-center gap-2 rounded-lg bg-sf-accent px-3 py-2 text-xs font-semibold text-white hover:bg-sf-accent/90 disabled:cursor-not-allowed disabled:opacity-50"
+          >
+            {isAssembling ? <Loader2 className="h-4 w-4 animate-spin" /> : <Layers className="h-4 w-4" />}
+            {isAssembling ? 'Assembling...' : 'Assemble Edit'}
+          </button>
         </div>
-        <button
-          type="button"
-          disabled
-          className="inline-flex items-center gap-2 rounded-lg border border-sf-dark-700 bg-sf-dark-800 px-3 py-2 text-xs font-semibold text-sf-text-muted"
-        >
-          <Layers className="h-4 w-4" />
-          Assemble Edit
-        </button>
-      </div>
-      <div className="rounded-xl border border-sf-dark-700 bg-sf-dark-900/80 p-4">
-        <div className="space-y-3">
-          {[
-            ['Picture', shotPlan.length || 8, 'bg-sf-accent/30 border-sf-accent/40'],
-            ['VO - James', dialogueLines.filter((line) => line.slug === 'james').length || 2, 'bg-emerald-500/20 border-emerald-400/40'],
-            ['VO - Mara', dialogueLines.filter((line) => line.slug === 'mara').length || 2, 'bg-pink-500/20 border-pink-400/40'],
-            ['Room Tone / SFX', 4, 'bg-amber-500/20 border-amber-400/40'],
-          ].map(([label, count, className]) => (
-            <div key={label} className="grid grid-cols-[120px_1fr] items-center gap-3">
-              <div className="text-xs font-semibold text-sf-text-secondary">{label}</div>
-              <div className="flex gap-1 overflow-hidden rounded-lg border border-sf-dark-700 bg-sf-dark-950 p-1">
-                {Array.from({ length: Number(count) || 1 }).map((_, index) => (
-                  <div
-                    key={index}
-                    className={`h-7 min-w-[44px] rounded border ${className}`}
-                    style={{ width: `${48 + ((index % 3) * 18)}px` }}
-                  />
-                ))}
-              </div>
+
+        <div className="grid gap-3 md:grid-cols-3">
+          <Stat label="Ready videos" value={`${readyVideoCount}/${totalShots || 0}`} />
+          <Stat label="Voice-over tracks" value={dialogueSpeakers.length + (hasNarration ? 1 : 0)} />
+          <Stat label="Output" value={`${outputResolutionLabel} · ${draft.videoFps}fps`} />
+        </div>
+
+        {readyVideoCount === 0 && (
+          <div className="rounded-xl border border-amber-500/30 bg-amber-500/10 px-4 py-3 text-sm text-amber-100">
+            Generate at least one shot video (Videos step) before assembling the timeline.
+          </div>
+        )}
+
+        {assembleStatus && (
+          <div className={`rounded-xl border px-4 py-3 text-sm ${
+            assembleSucceeded
+              ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-100'
+              : 'border-sf-dark-700 bg-sf-dark-950 text-sf-text-secondary'
+          }`}>
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <span>{assembleStatus}</span>
+              {assembleSucceeded && (
+                <button
+                  type="button"
+                  onClick={openEditorTab}
+                  className="inline-flex items-center gap-2 rounded-lg border border-emerald-400/50 bg-emerald-500/20 px-3 py-1.5 text-xs font-semibold text-emerald-50 hover:bg-emerald-500/30"
+                >
+                  <Play className="h-3.5 w-3.5" />
+                  Open in Editor
+                </button>
+              )}
             </div>
-          ))}
+          </div>
+        )}
+
+        <div className="rounded-xl border border-sf-dark-700 bg-sf-dark-900/80 p-4">
+          <FieldLabel>Tracks this build will create</FieldLabel>
+          <div className="mt-3 space-y-2">
+            {plannedTracks.map((track) => (
+              <div key={track.name} className="grid grid-cols-[160px_1fr] items-center gap-3">
+                <div className="flex items-center gap-2 text-xs font-semibold text-sf-text-secondary">
+                  <span className={`h-3 w-3 rounded border ${track.tone}`} />
+                  {track.name}
+                </div>
+                <div className="text-xs text-sf-text-muted">{track.detail}</div>
+              </div>
+            ))}
+          </div>
         </div>
       </div>
-    </div>
-  )
+    )
+  }
 
   const renderCurrentStep = () => {
     if (draft.step === 'story') return renderStoryStep()
@@ -2587,7 +2520,10 @@ export default function ShortFilmEasyMode({
                   : 'border-sf-dark-700 bg-sf-dark-900 text-sf-text-secondary hover:border-sf-dark-500 hover:text-sf-text-primary'
               }`}
             >
-              <div className="text-[10px] uppercase tracking-wide text-sf-text-muted">Step {entry.number}</div>
+              <div className="flex items-center justify-between gap-2">
+                <div className="text-[10px] uppercase tracking-wide text-sf-text-muted">Step {entry.number}</div>
+                <StepStatusDot status={getStepStatus(entry.id)} />
+              </div>
               <div className="mt-1 text-xs font-semibold">{entry.label}</div>
             </button>
           ))}
@@ -2605,10 +2541,16 @@ export default function ShortFilmEasyMode({
             >
               Back
             </button>
+            {getStepStatus(draft.step) !== 'complete' && currentStepIndex < STEPS.length - 1 && (
+              <span className="hidden text-center text-[11px] text-sf-text-muted sm:block">
+                This step isn't finished yet — you can still continue.
+              </span>
+            )}
             <button
               type="button"
               onClick={goNext}
               disabled={currentStepIndex >= STEPS.length - 1}
+              title={getStepStatus(draft.step) !== 'complete' ? "This step isn't finished yet, but you can continue." : undefined}
               className="rounded-lg bg-sf-accent px-4 py-2 text-xs font-semibold text-white hover:bg-sf-accent/90 disabled:opacity-40"
             >
               Next
@@ -2619,6 +2561,32 @@ export default function ShortFilmEasyMode({
 
         <aside className="border-t border-sf-dark-700 p-5 lg:border-l lg:border-t-0">
           <div className="space-y-3">
+            <button
+              type="button"
+              onClick={openDirectorChat}
+              className="flex w-full items-center justify-between rounded-xl border border-sf-dark-700 bg-sf-dark-900/80 px-4 py-3 text-left transition-colors hover:border-sf-accent/50"
+            >
+              <span className="flex items-center gap-2 text-sm font-semibold text-sf-text-primary">
+                <Bot className="h-4 w-4 text-sf-accent" />
+                Ori — Director chat
+              </span>
+              <span className="text-[10px] text-sf-text-muted">Open chat</span>
+            </button>
+            <ShortFilmDirectorChat draftStorageScope={draftStorageScope} />
+
+            <div className="rounded-xl border border-sf-dark-700 bg-sf-dark-900/80 p-4">
+              <div className="flex items-center justify-between">
+                <h3 className="text-sm font-semibold text-sf-text-primary">Progress</h3>
+                <span className="text-xs text-sf-text-muted">{completedStepCount}/{STEPS.length} steps</span>
+              </div>
+              <div className="mt-2 h-1.5 w-full overflow-hidden rounded-full bg-sf-dark-800">
+                <div
+                  className="h-full rounded-full bg-sf-accent transition-all"
+                  style={{ width: `${(completedStepCount / STEPS.length) * 100}%` }}
+                />
+              </div>
+            </div>
+
             <div className="rounded-xl border border-sf-dark-700 bg-sf-dark-900/80 p-4">
               <h3 className="text-sm font-semibold text-sf-text-primary">Current concept</h3>
               <div className="mt-3 space-y-2 text-xs">
@@ -2681,39 +2649,4 @@ function UserPlusIcon() {
   return <Plus className="h-4 w-4" />
 }
 
-function parseSuggestedStoryJson(text) {
-  if (!text) return null
-  const cleaned = String(text)
-    .replace(/^\s*```(?:json)?\s*/i, '')
-    .replace(/\s*```\s*$/, '')
-    .trim()
-  try {
-    const parsed = JSON.parse(cleaned)
-    if (parsed && typeof parsed === 'object') {
-      return {
-        title: String(parsed.title || '').trim(),
-        premise: String(parsed.premise || '').trim(),
-        creativeDirection: String(parsed.creativeDirection || '').trim(),
-        characters: Array.isArray(parsed.characters) ? parsed.characters : [],
-        locations: Array.isArray(parsed.locations) ? parsed.locations : [],
-      }
-    }
-  } catch (error) {
-    console.error('Failed to parse story suggestion JSON:', error, 'Raw text:', text)
-    const match = cleaned.match(/\{[\s\S]*\}/)
-    if (match) {
-      try {
-        const parsed = JSON.parse(match[0])
-        return {
-          title: String(parsed.title || '').trim(),
-          premise: String(parsed.premise || '').trim(),
-          creativeDirection: String(parsed.creativeDirection || '').trim(),
-          characters: Array.isArray(parsed.characters) ? parsed.characters : [],
-          locations: Array.isArray(parsed.locations) ? parsed.locations : [],
-        }
-      } catch (_) {}
-    }
-  }
-  return null
-}
 

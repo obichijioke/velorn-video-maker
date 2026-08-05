@@ -10,6 +10,9 @@ import useTimelineStore from '../stores/timelineStore'
 import useAssetsStore from '../stores/assetsStore'
 import { THEMES, getStoredThemeId, applyTheme } from '../config/themes'
 import { getPexelsApiKey, setPexelsApiKey } from '../services/pexelsSettings'
+import { getStoredAnthropicApiKey, setStoredAnthropicApiKey } from '../services/anthropicChat'
+import { getStoredOpenRouterApiKey, setStoredOpenRouterApiKey } from '../services/openRouterChat'
+import { DEFAULT_AGENT_ENDPOINT, getStoredAgentEndpoint, setStoredAgentEndpoint } from '../services/agentChatShared'
 import WorkflowSetupSection from './WorkflowSetupSection'
 import FeedbackSection from './FeedbackSection'
 import ComfyLauncherSettingsSection from './ComfyLauncherSettingsSection'
@@ -83,6 +86,12 @@ const SETTINGS_SECTIONS = [
     title: 'Agents (MCP)',
     icon: Bot,
     description: 'Connect Claude, Codex, Cursor, or other MCP clients to the open project.',
+  },
+  {
+    id: 'ai-providers',
+    title: 'AI Providers',
+    icon: KeyRound,
+    description: 'Local endpoint and API keys for the in-app AI crew (Ori director chat and the Agent tab).',
   },
   {
     id: 'launcher',
@@ -184,6 +193,9 @@ function GeneralTab({ initialSection = null }) {
     getGenerationCompletionSoundSettings()
   ))
   const [pexelsApiKey, setPexelsApiKeyLocal] = useState('')
+  const [anthropicKeyInput, setAnthropicKeyInput] = useState(() => getStoredAnthropicApiKey())
+  const [openRouterKeyInput, setOpenRouterKeyInput] = useState(() => getStoredOpenRouterApiKey())
+  const [agentEndpointInput, setAgentEndpointInput] = useState(() => getStoredAgentEndpoint())
   const [comfyOrgApiKey, setComfyOrgApiKey] = useState('')
   const [apiKeyDialogOpen, setApiKeyDialogOpen] = useState(false)
   const [settingsSaved, setSettingsSaved] = useState(false)
@@ -412,6 +424,18 @@ function GeneralTab({ initialSection = null }) {
 
   const handleSavePexelsKey = () => {
     setPexelsApiKey(pexelsApiKey.trim()).catch(console.error)
+  }
+
+  const handleSaveAnthropicKey = () => {
+    setStoredAnthropicApiKey(anthropicKeyInput.trim())
+  }
+
+  const handleSaveOpenRouterKey = () => {
+    setStoredOpenRouterApiKey(openRouterKeyInput.trim())
+  }
+
+  const handleSaveAgentEndpoint = () => {
+    setAgentEndpointInput(setStoredAgentEndpoint(agentEndpointInput))
   }
 
   const handleSaveComfyConnection = async () => {
@@ -796,6 +820,66 @@ function GeneralTab({ initialSection = null }) {
               . Used by the Stock tab to search photos and videos.
             </p>
           </div>
+        </div>
+      )
+      break
+    case 'ai-providers':
+      activeSectionContent = (
+        <div className="space-y-4">
+          <div>
+            <label className="block text-xs text-sf-text-muted mb-1">Local Model Endpoint (LM Studio)</label>
+            <input
+              type="text"
+              value={agentEndpointInput}
+              onChange={(e) => setAgentEndpointInput(e.target.value)}
+              onBlur={handleSaveAgentEndpoint}
+              placeholder={DEFAULT_AGENT_ENDPOINT}
+              spellCheck={false}
+              className="w-full bg-sf-dark-800 border border-sf-dark-600 rounded px-3 py-2 text-sm text-sf-text-primary placeholder-sf-text-muted focus:outline-none focus:border-sf-accent"
+            />
+            <p className="text-[10px] text-sf-text-muted mt-1">
+              OpenAI-compatible server used by the Local provider. LM Studio works at the default ({DEFAULT_AGENT_ENDPOINT}); Ollama works through its OpenAI-compatible server. Clear the field to restore the default.
+            </p>
+          </div>
+          <div>
+            <label className="block text-xs text-sf-text-muted mb-1">Claude API Key</label>
+            <input
+              type="password"
+              value={anthropicKeyInput}
+              onChange={(e) => setAnthropicKeyInput(e.target.value)}
+              onBlur={handleSaveAnthropicKey}
+              placeholder="sk-ant-..."
+              className="w-full bg-sf-dark-800 border border-sf-dark-600 rounded px-3 py-2 text-sm text-sf-text-primary placeholder-sf-text-muted focus:outline-none focus:border-sf-accent"
+            />
+            <p className="text-[10px] text-sf-text-muted mt-1">
+              Get one at{' '}
+              <a href="https://console.anthropic.com/settings/keys" target="_blank" rel="noopener noreferrer" className="text-sf-accent hover:underline">
+                console.anthropic.com
+              </a>
+              . Used when an AI chat&apos;s provider is set to Claude API.
+            </p>
+          </div>
+          <div>
+            <label className="block text-xs text-sf-text-muted mb-1">OpenRouter API Key</label>
+            <input
+              type="password"
+              value={openRouterKeyInput}
+              onChange={(e) => setOpenRouterKeyInput(e.target.value)}
+              onBlur={handleSaveOpenRouterKey}
+              placeholder="sk-or-..."
+              className="w-full bg-sf-dark-800 border border-sf-dark-600 rounded px-3 py-2 text-sm text-sf-text-primary placeholder-sf-text-muted focus:outline-none focus:border-sf-accent"
+            />
+            <p className="text-[10px] text-sf-text-muted mt-1">
+              Get one at{' '}
+              <a href="https://openrouter.ai/keys" target="_blank" rel="noopener noreferrer" className="text-sf-accent hover:underline">
+                openrouter.ai/keys
+              </a>
+              . One key covers hundreds of hosted models when the provider is set to OpenRouter.
+            </p>
+          </div>
+          <p className="text-[10px] text-sf-text-muted">
+            Keys save when you click away, stay on this machine, and are sent only to their own provider. Clear a field to remove its key. Local models via LM Studio need no key.
+          </p>
         </div>
       )
       break

@@ -38,6 +38,10 @@ import {
   handleUpdateCaptionCues,
   handleGenerateCaptions,
 } from './mcpCaptions'
+import {
+  SHORT_FILM_DIRECTOR_TOOL_NAMES,
+  runShortFilmDirectorTool,
+} from './shortFilmDirectorTools'
 
 export const MCP_ACTION_BRIDGE_VERSION = 2
 
@@ -7921,6 +7925,9 @@ async function handleMcpAction(request = {}) {
     case 'export_fcpxml':
       return handleExportFcpXml(request.payload || {})
     default:
+      if (SHORT_FILM_DIRECTOR_TOOL_NAMES.has(request.action)) {
+        return runShortFilmDirectorTool(request.action, request.payload || {})
+      }
       throw new Error(`Unknown MCP action: ${request.action || 'unknown'}`)
   }
 }

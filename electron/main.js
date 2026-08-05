@@ -1688,15 +1688,17 @@ async function getComfyCloudCreditBalanceFromEmbeddedComfy() {
       const findAccessToken = (values) => {
         const queue = values.map(parseMaybeJson);
         const seen = new Set();
+        let iterations = 0;
 
         while (queue.length > 0) {
+          if (++iterations > 50000) return '';
           const current = parseMaybeJson(queue.shift());
           if (!current) continue;
 
           if (typeof current === 'string') {
-            if (current.startsWith('{') || current.startsWith('[')) {
-              queue.push(parseMaybeJson(current));
-            }
+            // parseMaybeJson already ran on this entry: if it is still a
+            // string it is not valid JSON, and re-queueing it would spin the
+            // renderer forever.
             continue;
           }
 
