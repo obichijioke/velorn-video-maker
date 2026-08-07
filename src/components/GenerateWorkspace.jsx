@@ -117,6 +117,7 @@ import {
   getWorkflowDisplayLabel,
   getWorkflowHardwareInfo,
   getWorkflowTierMeta,
+  usesReferenceSlotKeyframeWorkflow,
 } from '../config/generateWorkspaceConfig'
 import {
   MUSIC_VIDEO_AUDIO_KIND_OPTIONS,
@@ -8397,7 +8398,7 @@ function GenerateWorkspace({ onOpenWorkflowSetup = null }) {
         : { primaryAssetId: null, secondaryAssetId: null }
       const shouldUseDefaultMusicReference = shouldUseDefaultMusicPerformerReference(variant)
       const usesNanoBananaMusicOverride = isYoloMusicMode &&
-        ['nano-banana-2', 'nano-banana-pro'].includes(jobWorkflowId) &&
+        usesReferenceSlotKeyframeWorkflow(jobWorkflowId) &&
         Boolean(variant?.nanoBananaReferenceOverride?.enabled)
       const nanoBananaOverrideAssetIds = usesNanoBananaMusicOverride
         ? (Array.isArray(variant?.nanoBananaReferenceOverride?.assetIds)

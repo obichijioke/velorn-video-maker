@@ -155,6 +155,10 @@ const FLOW_IMAGE_VARIANT_BEHAVIORS = Object.freeze({
     mode: 'native',
     max: FLOW_AI_IMAGE_VARIANT_LIMIT,
   }),
+  'grok-image-quality': Object.freeze({
+    mode: 'native',
+    max: FLOW_AI_IMAGE_VARIANT_LIMIT,
+  }),
   'seedream-5-lite-image-edit': Object.freeze({
     mode: 'native',
     max: FLOW_AI_IMAGE_VARIANT_LIMIT,

@@ -33,6 +33,24 @@ export const SHORT_FILM_KEYFRAME_WORKFLOW_OPTIONS = Object.freeze([
     description: 'Cloud keyframes. Can generate from the shot prompt and optional character/location references.',
   },
   {
+    id: 'seedream-5-lite-image-edit',
+    label: 'Seedream 5.0 Lite',
+    runtimeLabel: 'Cloud',
+    description: 'Lower-cost cloud keyframes. Uses character/location references when a shot has them and renders from the prompt alone when it does not.',
+  },
+  {
+    id: 'grok-text-to-image',
+    label: 'Grok Imagine',
+    runtimeLabel: 'Cloud',
+    description: 'Cheapest cloud keyframes. Switches to Grok Image Edit on shots with character/location references and stays text-to-image on shots without.',
+  },
+  {
+    id: 'grok-image-quality',
+    label: 'Grok Imagine Quality',
+    runtimeLabel: 'Cloud',
+    description: 'Same Grok routing on the higher-fidelity quality model. Costs more credits per keyframe.',
+  },
+  {
     id: 'z-image-turbo',
     label: 'Z Image Turbo',
     runtimeLabel: 'Local',

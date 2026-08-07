@@ -656,8 +656,28 @@ export const WORKFLOW_DEPENDENCY_PACKS = Object.freeze({
   'grok-text-to-image': Object.freeze({
     id: 'grok-text-to-image',
     displayName: 'Grok Imagine',
+    // GrokImageEditNode ships alongside GrokImageNode in the same core API-node
+    // module, and the workflow swaps to it whenever references are supplied.
     requiredNodes: Object.freeze([
       { classType: 'GrokImageNode' },
+      { classType: 'GrokImageEditNode' },
+      { classType: 'ImageBatch' },
+      { classType: 'LoadImage' },
+      { classType: 'SaveImage' },
+    ]),
+    requiredModels: Object.freeze([]),
+    requiresComfyOrgApiKey: true,
+    docsUrl: COMFY_REGISTRY_URL,
+  }),
+
+  'grok-image-quality': Object.freeze({
+    id: 'grok-image-quality',
+    displayName: 'Grok Imagine Quality',
+    requiredNodes: Object.freeze([
+      { classType: 'GrokImageNode' },
+      { classType: 'GrokImageEditNode' },
+      { classType: 'ImageBatch' },
+      { classType: 'LoadImage' },
       { classType: 'SaveImage' },
     ]),
     requiredModels: Object.freeze([]),
@@ -671,6 +691,7 @@ export const WORKFLOW_DEPENDENCY_PACKS = Object.freeze({
     requiredNodes: Object.freeze([
       { classType: 'ByteDanceSeedreamNode' },
       { classType: 'BatchImagesNode' },
+      { classType: 'LoadImage' },
       { classType: 'SaveImage' },
     ]),
     requiredModels: Object.freeze([]),

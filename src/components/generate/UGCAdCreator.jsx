@@ -116,6 +116,15 @@ const VIDEO_MODEL_OPTIONS = [
   { id: SEEDANCE_UGC_VIDEO_WORKFLOW_ID, label: 'Seedance 2.0', helper: 'Cloud UGC pass. Generates spoken dialogue from the shot prompt.' },
 ]
 
+// Keyframe models that take a plain batch of reference images rather than
+// named creator/product inputs, so the component orders references by priority.
+const REFERENCE_BATCH_KEYFRAME_WORKFLOW_IDS = [
+  'nano-banana-2',
+  'seedream-5-lite-image-edit',
+  'grok-text-to-image',
+  'grok-image-quality',
+]
+
 const KEYFRAME_MODEL_OPTIONS = [
   {
     id: 'nano-banana-2',
@@ -125,6 +134,33 @@ const KEYFRAME_MODEL_OPTIONS = [
     source: 'cloud',
     tier: 'quality',
     helper: 'Current cloud keyframe route. Good for prompt-only ad storyboards and reference consistency.',
+  },
+  {
+    id: 'seedream-5-lite-image-edit',
+    workflowId: 'seedream-5-lite-image-edit',
+    label: 'Seedream 5.0 Lite',
+    runtimeLabel: 'Cloud',
+    source: 'cloud',
+    tier: 'low',
+    helper: 'Lower-cost cloud keyframes. Uses your creator/product references when set, and renders prompt-only shots without them.',
+  },
+  {
+    id: 'grok-text-to-image',
+    workflowId: 'grok-text-to-image',
+    label: 'Grok Imagine',
+    runtimeLabel: 'Cloud',
+    source: 'cloud',
+    tier: 'low',
+    helper: 'Cheapest cloud keyframes. Switches to Grok Image Edit when references are attached and stays text-to-image when they are not.',
+  },
+  {
+    id: 'grok-image-quality',
+    workflowId: 'grok-image-quality',
+    label: 'Grok Imagine Quality',
+    runtimeLabel: 'Cloud',
+    source: 'cloud',
+    tier: 'quality',
+    helper: 'Same Grok routing on the higher-fidelity quality model. Costs more credits per keyframe.',
   },
   {
     id: 'image-edit-model-product',
@@ -2282,18 +2318,18 @@ export default function UGCAdCreator({
   ].filter(Boolean).join('. '))
 
   const getKeyframeReferenceOverrides = () => {
-    const isNanoKeyframe = selectedKeyframeWorkflow.workflowId === 'nano-banana-2'
+    const usesReferenceBatch = REFERENCE_BATCH_KEYFRAME_WORKFLOW_IDS.includes(selectedKeyframeWorkflow.workflowId)
     const ids = []
     const addId = (assetId) => {
       const value = String(assetId || '').trim()
       if (value && !ids.includes(value)) ids.push(value)
     }
 
-    if (isNanoKeyframe) {
-      // Nano receives a plain reference-image batch, not named creator/product
-      // fields. Put creator first so identity/wardrobe gets the strongest
-      // anchor, then product second. Environment is a fallback when one slot is
-      // open because Nano only supports two refs in this path.
+    if (usesReferenceBatch) {
+      // These models receive a plain reference-image batch, not named
+      // creator/product fields. Put creator first so identity/wardrobe gets the
+      // strongest anchor, then product second. Environment is a fallback when
+      // one slot is open because only two refs travel through this path.
       if (!noVisibleTalent) addId(talentAssetId)
       addId(productAssetId)
       addId(environmentAssetId)

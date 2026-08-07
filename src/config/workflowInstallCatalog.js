@@ -550,6 +550,11 @@ export const MANUAL_NODE_HINTS = Object.freeze({
     displayName: 'Partner node via Comfy Registry',
     notes: 'This cloud partner node is not mapped to a stable unattended install recipe yet. Use the registry or ComfyUI Manager.',
   }),
+  GrokImageEditNode: createManualNodeHint({
+    classType: 'GrokImageEditNode',
+    displayName: 'Partner node via Comfy Registry',
+    notes: 'Ships with GrokImageNode in the same partner node pack. Used when a Grok keyframe has reference images attached.',
+  }),
   GrokVideoNode: createManualNodeHint({
     classType: 'GrokVideoNode',
     displayName: 'Partner node via Comfy Registry',

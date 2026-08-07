@@ -19,7 +19,9 @@ import {
   CUSTOM_MUSIC_BROLL_FALLBACK_WORKFLOW_ID,
   CUSTOM_MUSIC_KEYFRAME_WORKFLOW_ID,
   CUSTOM_MUSIC_VIDEO_WORKFLOW_ID,
+  MUSIC_REFERENCE_SLOT_KEYFRAME_WORKFLOW_IDS,
   YOLO_MUSIC_BROLL_FALLBACK_WORKFLOW_OPTIONS,
+  YOLO_MUSIC_KEYFRAME_WORKFLOW_OPTIONS,
 } from '../../config/generateWorkspaceConfig'
 import {
   MUSIC_VIDEO_AUDIO_KIND_OPTIONS,
@@ -124,32 +126,9 @@ const DEFAULT_VIDEO_WORKFLOW_OPTIONS = Object.freeze([
     description: 'Use your own ComfyUI video workflow as long as it keeps the Velorn input/output endpoints.',
   },
 ])
-const DEFAULT_KEYFRAME_WORKFLOW_OPTIONS = Object.freeze([
-  {
-    id: 'image-edit',
-    label: 'Qwen Image Edit',
-    runtimeLabel: 'Local',
-    description: 'Fully local keyframes using Qwen Image Edit 2509. Uses the resolved cast/reference image as the edit source.',
-  },
-  {
-    id: 'nano-banana-2',
-    label: 'Nano Banana 2',
-    runtimeLabel: 'Cloud',
-    description: 'Cloud keyframes with stronger reference-image and identity consistency.',
-  },
-  {
-    id: 'z-image-turbo',
-    label: 'Z Image Turbo',
-    runtimeLabel: 'Local',
-    description: 'Local text-to-image using Z Image Turbo. Does not require reference images.',
-  },
-  {
-    id: CUSTOM_MUSIC_KEYFRAME_WORKFLOW_ID,
-    label: 'Custom Workflow',
-    runtimeLabel: 'Advanced',
-    description: 'Use your own ComfyUI keyframe workflow as long as it keeps the Velorn input/output endpoints.',
-  },
-])
+// Single source of truth lives in generateWorkspaceConfig; this is only the
+// fallback for when the workspace does not pass the option list down.
+const DEFAULT_KEYFRAME_WORKFLOW_OPTIONS = YOLO_MUSIC_KEYFRAME_WORKFLOW_OPTIONS
 const JOB_BUSY_STATUSES = new Set(['queued', 'paused', 'uploading', 'configuring', 'queuing', 'running', 'saving'])
 const JOB_ERROR_STATUSES = new Set(['failed', 'error', 'cancelled', 'canceled'])
 
@@ -811,7 +790,9 @@ export default function MusicVideoEasyMode({
   const selectedVideoWorkflowLabel = selectedVideoWorkflow?.label || selectedVideoWorkflowId || 'Video model'
   const selectedKeyframeWorkflowId = String(selectedKeyframeWorkflow?.id || '').trim()
   const selectedKeyframeWorkflowLabel = selectedKeyframeWorkflow?.label || selectedKeyframeWorkflowId || 'Keyframe model'
-  const nanoBananaKeyframeSelected = selectedKeyframeWorkflowId === 'nano-banana-2' || selectedKeyframeWorkflowId === 'nano-banana-pro'
+  // The per-shot reference override applies to every keyframe workflow that
+  // reads cast images from the job's reference slots, not just Nano Banana.
+  const referenceSlotKeyframeSelected = MUSIC_REFERENCE_SLOT_KEYFRAME_WORKFLOW_IDS.includes(selectedKeyframeWorkflowId)
   const customKeyframeWorkflowSelected = selectedKeyframeWorkflowId === CUSTOM_MUSIC_KEYFRAME_WORKFLOW_ID
   const customVideoWorkflowSelected = selectedVideoWorkflowId === CUSTOM_MUSIC_VIDEO_WORKFLOW_ID
   const customKeyframeWorkflowLoaded = Boolean(String(yoloMusicCustomKeyframeWorkflow?.jsonText || '').trim())
@@ -864,10 +845,15 @@ export default function MusicVideoEasyMode({
       if (job?.yolo?.stage !== 'video') continue
       const workflowId = String(job?.yolo?.workflowId || '').trim()
       const variantKey = String(job?.yolo?.variantKey || '').trim()
+      // Indexed twice: workflow-scoped (used to decide what still needs
+      // rendering with the selected workflow) and by bare variant key, which is
+      // what the shot cards read — a shot has one current video no matter which
+      // workflow produced it. Queue order is append-only, so the last write per
+      // key is the newest job.
       const keys = [
         job?.yolo?.key,
         variantKey && workflowId ? getVideoWorkflowScopedKey(variantKey, workflowId) : '',
-        variantKey && !workflowId ? variantKey : '',
+        variantKey,
       ].filter(Boolean)
       for (const key of keys) map.set(key, job)
     }
@@ -880,10 +866,13 @@ export default function MusicVideoEasyMode({
       if (asset?.yolo?.mode !== 'music' || asset?.yolo?.stage !== 'video') continue
       const workflowId = String(asset?.yolo?.workflowId || '').trim()
       const variantKey = String(asset?.yolo?.variantKey || '').trim()
+      // See videoJobMap: the bare variant key always points at the newest clip
+      // for that shot across every workflow, matching what Assemble Timeline
+      // places and what the keyframe stage already does.
       const keys = [
         asset?.yolo?.key,
         variantKey && workflowId ? getVideoWorkflowScopedKey(variantKey, workflowId) : '',
-        variantKey && !workflowId ? variantKey : '',
+        variantKey,
       ].filter(Boolean)
       if (keys.length === 0) continue
       const assetTime = new Date(asset.createdAt || 0).getTime()
@@ -897,11 +886,21 @@ export default function MusicVideoEasyMode({
   }, [assets])
   const plannedShotCount = flatShots.length
   const queueVariantCount = Array.isArray(yoloQueueVariants) ? yoloQueueVariants.length : 0
+  // Shots that currently hold a video, whichever workflow rendered it. This is
+  // what the cards, the Ready-videos stat, and Assemble Timeline care about.
   const videoReadyCount = useMemo(
+    () => (yoloQueueVariants || []).filter((variant) => Boolean(variant?.key) && videoAssetMap.has(variant.key)).length,
+    [videoAssetMap, yoloQueueVariants]
+  )
+  // Shots already rendered with the *selected* workflow. Only used to tell the
+  // bulk pass there is nothing left to do — switching workflows should still be
+  // able to re-render every shot and replace the existing clips.
+  const videoReadyForSelectedWorkflowCount = useMemo(
     () => (yoloQueueVariants || []).filter((variant) => {
       if (!variant?.key) return false
       const scopedKey = getVideoWorkflowScopedKey(variant.key, selectedVideoWorkflowId)
       if (scopedKey && videoAssetMap.has(scopedKey)) return true
+      // Legacy clips predate workflow-scoped keys; they belong to the default workflow.
       return selectedVideoWorkflowId === defaultVideoWorkflowId && videoAssetMap.has(variant.key)
     }).length,
     [defaultVideoWorkflowId, selectedVideoWorkflowId, videoAssetMap, yoloQueueVariants]
@@ -1145,11 +1144,15 @@ export default function MusicVideoEasyMode({
     variantByShotKey.get(`${sceneId || ''}|${shotId || ''}`) || null
   )
 
+  // A shot shows its newest video regardless of the workflow that made it, so
+  // rendering the same shot with another workflow replaces what is on the card
+  // instead of hiding it behind the workflow selector.
   const getVideoAssetForVariant = (variant, workflowId = selectedVideoWorkflowId) => {
     if (!variant?.key) return null
+    if (videoAssetMap.has(variant.key)) return videoAssetMap.get(variant.key)
+    // Fallback for clips saved with a scoped yolo.key but no variantKey.
     const scopedKey = getVideoWorkflowScopedKey(variant.key, workflowId)
-    if (scopedKey && videoAssetMap.has(scopedKey)) return videoAssetMap.get(scopedKey)
-    return workflowId === defaultVideoWorkflowId ? videoAssetMap.get(variant.key) || null : null
+    return (scopedKey && videoAssetMap.get(scopedKey)) || null
   }
 
   const getKeyframeCardState = (variant, asset) => {
@@ -1166,9 +1169,9 @@ export default function MusicVideoEasyMode({
 
   const getVideoJobForVariant = (variant, workflowId = selectedVideoWorkflowId) => {
     if (!variant?.key) return null
+    if (videoJobMap.has(variant.key)) return videoJobMap.get(variant.key)
     const scopedKey = getVideoWorkflowScopedKey(variant.key, workflowId)
-    if (scopedKey && videoJobMap.has(scopedKey)) return videoJobMap.get(scopedKey)
-    return workflowId === defaultVideoWorkflowId ? videoJobMap.get(variant.key) || null : null
+    return (scopedKey && videoJobMap.get(scopedKey)) || null
   }
 
   const getVideoCardState = (variant, asset) => {
@@ -1445,7 +1448,7 @@ export default function MusicVideoEasyMode({
   }
 
   const renderNanoBananaShotReferences = (row, compact = false) => {
-    if (!nanoBananaKeyframeSelected || !row?.scene || !row?.shot || hasMultipleSelectedShots) return null
+    if (!referenceSlotKeyframeSelected || !row?.scene || !row?.shot || hasMultipleSelectedShots) return null
     const overrideEnabled = Boolean(row.shot.nanoBananaReferenceOverrideEnabled)
     const referenceAssetId1 = row.shot.nanoBananaReferenceAssetId1 || ''
     const referenceAssetId2 = row.shot.nanoBananaReferenceAssetId2 || ''
@@ -1455,7 +1458,7 @@ export default function MusicVideoEasyMode({
       <div className={`mt-3 rounded-lg border border-sf-dark-700 bg-sf-dark-900/70 ${compact ? 'px-3 py-2' : 'p-3'}`}>
         <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
           <div>
-            <div className="text-[10px] uppercase tracking-wider text-sf-text-muted">Nano Banana references</div>
+            <div className="text-[10px] uppercase tracking-wider text-sf-text-muted">{selectedKeyframeWorkflowLabel} references</div>
             <div className="mt-0.5 text-xs text-sf-text-secondary">
               {overrideEnabled ? 'This shot uses its own reference selection.' : 'Using the default cast/project references for this shot.'}
             </div>
@@ -1612,7 +1615,7 @@ export default function MusicVideoEasyMode({
     setIsQueuingVideos(true)
     setVideoStatus('')
     try {
-      if (queueVariantCount > 0 && videoReadyCount >= queueVariantCount) {
+      if (queueVariantCount > 0 && videoReadyForSelectedWorkflowCount >= queueVariantCount) {
         setVideoStatus(`All ${selectedVideoWorkflowLabel} videos are already created. To test or rerun one shot, use Run on a shot card or open its preview.`)
         return
       }

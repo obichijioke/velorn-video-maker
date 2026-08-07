@@ -16,6 +16,8 @@ export const STORYBOARD_REFERENCE_WORKFLOW_IDS = new Set([
   CUSTOM_AD_KEYFRAME_WORKFLOW_ID,
   'image-edit-model-product',
   'seedream-5-lite-image-edit',
+  'grok-text-to-image',
+  'grok-image-quality',
 ])
 export const DIRECTOR_SUBTABS = [
   {
@@ -687,6 +689,7 @@ export function getDirectorWorkflowShortToken(workflowId = '', stage = '') {
     case 'z-image-turbo':
       return 'keyframe'
     case 'grok-text-to-image':
+    case 'grok-image-quality':
       return 'keyframe'
     case 'seedream-5-lite-image-edit':
     case 'image-edit':
@@ -747,6 +750,9 @@ export const AD_MODEL_FOLDER_NAMES = {
   'nano-banana-2': 'Nano Banana 2',
   'image-edit-model-product': 'Qwen Image Edit',
   'gpt-image-2-ugc-keyframe': 'GPT Image 2',
+  'seedream-5-lite-image-edit': 'Seedream 5.0 Lite',
+  'grok-text-to-image': 'Grok Imagine',
+  'grok-image-quality': 'Grok Imagine Quality',
   'custom-ad-keyframe': 'Custom Workflow',
 }
 

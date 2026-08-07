@@ -1,6 +1,7 @@
 // Right sidebar of the Generate workspace: progress, generate button,
 // dependency check, queue list, and workflow info panel. Extracted from
 // GenerateWorkspace.jsx; receives all state and handlers as props.
+import { useMemo } from 'react'
 import { DIRECTOR_MODE_BETA_LABEL, formatWorkflowHardwareRuntime, getWorkflowDisplayLabel } from '../../config/generateWorkspaceConfig'
 import { getMusicVideoPassBadge, getMusicVideoPassDisplayName } from '../../services/musicVideoPlanning'
 import { formatCreditsRange, formatReferenceConsistencyLabel, formatUsdRangeFromCredits } from './generateWorkspaceHelpers'
@@ -79,6 +80,19 @@ export default function GenerationSidePanel(props) {
     yoloVideoTargetTierSummary,
     yoloVideoUsesCloudTier,
   } = props
+  // Director-mode queue cards carry the same "Shot N" number the easy-mode shot
+  // cards show, so a long queue can be matched back to a specific keyframe at a
+  // glance. Numbering follows plan order and is per shot, so every angle/take
+  // variant of one shot shares its number (the take is appended when it differs).
+  const directorShotNumberByKey = useMemo(() => {
+    const map = new Map()
+    for (const variant of yoloQueueVariants || []) {
+      const shotKey = `${variant?.sceneId || ''}|${variant?.shotId || ''}`
+      if (shotKey === '|' || map.has(shotKey)) continue
+      map.set(shotKey, map.size + 1)
+    }
+    return map
+  }, [yoloQueueVariants])
   return (
         <div className={`${rightSidebarCollapsed ? 'w-12' : 'w-80'} flex-shrink-0 min-h-0 border-l border-sf-dark-700 bg-sf-dark-900 flex flex-col overflow-hidden transition-all duration-200`}>
           {rightSidebarCollapsed ? (
@@ -372,7 +386,31 @@ export default function GenerationSidePanel(props) {
                   : job.status
                 const isStaleOutputError = typeof job.error === 'string'
                   && /stale\/duplicate output|stale output|duplicate output/i.test(job.error)
-                const title = `${job.workflowLabel || job.workflowId}${job.prompt ? ` — ${job.prompt}` : ''}`
+                // Which planned shot this job belongs to. Falls back to the raw
+                // scene/shot ids when the plan was re-parsed after queueing and
+                // the shot is no longer in it.
+                const jobShotKey = job?.yolo ? `${job.yolo.sceneId || ''}|${job.yolo.shotId || ''}` : ''
+                const jobShotNumber = jobShotKey && jobShotKey !== '|'
+                  ? directorShotNumberByKey.get(jobShotKey) || null
+                  : null
+                const jobTake = Math.max(1, Number(job?.yolo?.take) || 1)
+                const jobShotBadge = jobShotNumber
+                  ? `Shot ${jobShotNumber}${jobTake > 1 ? ` · T${jobTake}` : ''}`
+                  : (jobShotKey && jobShotKey !== '|' ? String(job.yolo.shotId || job.yolo.sceneId) : '')
+                const jobStageLabel = job?.yolo?.stage === 'storyboard' ? 'Keyframe'
+                  : job?.yolo?.stage === 'video' ? 'Video'
+                  : ''
+                const jobShotTooltip = jobShotBadge
+                  ? [
+                    jobStageLabel ? `${jobStageLabel} for ${jobShotBadge}` : jobShotBadge,
+                    [job?.yolo?.sceneId, job?.yolo?.shotId, job?.yolo?.angle].filter(Boolean).join(' / '),
+                    job?.yolo?.stage === 'video' && job.inputAssetName ? `From keyframe: ${job.inputAssetName}` : '',
+                  ].filter(Boolean).join('\n')
+                  : ''
+                const title = [
+                  jobShotBadge ? `${jobShotBadge} — ${job.workflowLabel || job.workflowId}` : (job.workflowLabel || job.workflowId),
+                  job.prompt || '',
+                ].filter(Boolean).join(' — ')
                 const canCreateAngleSheet = (
                   job.status === 'done'
                   && (job.workflowId === 'multi-angles' || job.workflowId === 'multi-angles-scene')
@@ -381,9 +419,19 @@ export default function GenerationSidePanel(props) {
                 )
                 return (
                   <div key={job.id} className="bg-sf-dark-800 rounded-lg p-3 border border-sf-dark-700">
-                    <div className="flex items-center justify-between text-[10px] text-sf-text-muted mb-1">
-                      <span className="text-sf-text-primary truncate" title={title}>
-                        {job.workflowLabel || job.workflowId}
+                    <div className="flex items-center justify-between gap-1.5 text-[10px] text-sf-text-muted mb-1">
+                      <span className="flex min-w-0 items-center gap-1.5">
+                        {jobShotBadge && (
+                          <span
+                            className="shrink-0 rounded border border-sf-accent/40 bg-sf-accent/15 px-1 py-0.5 text-[9px] font-semibold text-sf-accent"
+                            title={jobShotTooltip}
+                          >
+                            {jobShotBadge}
+                          </span>
+                        )}
+                        <span className="text-sf-text-primary truncate" title={title}>
+                          {job.workflowLabel || job.workflowId}
+                        </span>
                       </span>
                       <span className="tabular-nums">{percent}%</span>
                     </div>

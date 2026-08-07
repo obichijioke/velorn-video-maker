@@ -55,7 +55,8 @@ export const WORKFLOWS = {
     { id: 'nano-banana-2', label: 'Nano Banana 2 Image Edit (Cloud)', needsImage: false, description: 'Cloud image generation and reference editing with Nano Banana 2' },
     { id: 'gpt-image-2-t2i', label: 'Text to Image (GPT Image 2)', needsImage: false, description: 'Cloud text-to-image with OpenAI GPT Image 2' },
     { id: 'gpt-image-2-edit', label: 'Image Edit (GPT Image 2)', needsImage: true, description: 'Cloud image edit with OpenAI GPT Image 2' },
-    { id: 'grok-text-to-image', label: 'Text to Image (Grok Imagine)', needsImage: false, description: 'Cloud text-to-image using Grok Imagine Image Beta' },
+    { id: 'grok-text-to-image', label: 'Text to Image (Grok Imagine)', needsImage: false, description: 'Cloud image generation and reference editing with Grok Imagine' },
+    { id: 'grok-image-quality', label: 'Grok Imagine Quality (Cloud)', needsImage: false, description: 'Higher-fidelity Grok Imagine image generation and reference editing' },
     { id: 'seedream-5-lite-image-edit', label: 'Image Edit (Seedream 5.0 Lite)', needsImage: true, description: 'Cloud image edit with ByteDance Seedream 5.0 Lite' },
     { id: 'multi-angles', label: 'Multiple Angles (Characters)', needsImage: true, description: 'Generate 8 camera angles from one character image' },
     { id: 'multi-angles-scene', label: 'Multiple Angles (Scenes)', needsImage: true, description: 'Generate 8 camera angles from one scene image' },
@@ -146,6 +147,22 @@ export const YOLO_MUSIC_BROLL_FALLBACK_WORKFLOW_OPTIONS = Object.freeze([
   },
 ])
 
+// Keyframe workflows that consume cast/reference images through the job's
+// reference slots (rather than as a single edit-source input image), and can
+// still render a shot that resolves no reference at all. These are the
+// workflows the per-shot reference override applies to.
+export const MUSIC_REFERENCE_SLOT_KEYFRAME_WORKFLOW_IDS = Object.freeze([
+  'nano-banana-2',
+  'nano-banana-pro',
+  'seedream-5-lite-image-edit',
+  'grok-text-to-image',
+  'grok-image-quality',
+])
+
+export function usesReferenceSlotKeyframeWorkflow(workflowId = '') {
+  return MUSIC_REFERENCE_SLOT_KEYFRAME_WORKFLOW_IDS.includes(String(workflowId || '').trim())
+}
+
 export const YOLO_MUSIC_KEYFRAME_WORKFLOW_OPTIONS = Object.freeze([
   {
     id: 'image-edit',
@@ -158,6 +175,24 @@ export const YOLO_MUSIC_KEYFRAME_WORKFLOW_OPTIONS = Object.freeze([
     label: 'Nano Banana 2',
     runtimeLabel: 'Cloud',
     description: 'Cloud keyframes with stronger reference-image and identity consistency.',
+  },
+  {
+    id: 'seedream-5-lite-image-edit',
+    label: 'Seedream 5.0 Lite',
+    runtimeLabel: 'Cloud',
+    description: 'Lower-cost cloud keyframes. Uses cast/reference images when a shot has them and renders prompt-only b-roll without them.',
+  },
+  {
+    id: 'grok-text-to-image',
+    label: 'Grok Imagine',
+    runtimeLabel: 'Cloud',
+    description: 'Cheapest cloud keyframes. Switches to Grok Image Edit on shots with cast/reference images and stays text-to-image on reference-free b-roll.',
+  },
+  {
+    id: 'grok-image-quality',
+    label: 'Grok Imagine Quality',
+    runtimeLabel: 'Cloud',
+    description: 'Same Grok routing on the higher-fidelity quality model. Costs more credits per keyframe.',
   },
   {
     id: 'z-image-turbo',
@@ -389,6 +424,8 @@ const WORKFLOW_DISPLAY_LABELS = Object.freeze({
   [ELEVENLABS_TTS_WORKFLOW_ID]: 'ElevenLabs Text to Speech',
   'caption-qwen-asr': 'Caption Transcription (Qwen ASR)',
   'grok-text-to-image': 'Grok Imagine',
+  'grok-image-quality': 'Grok Imagine Quality',
+  'seedream-5-lite-image-edit': 'Seedream 5.0 Lite',
   'gpt-image-2-t2i': 'GPT Image 2',
   'gpt-image-2-edit': 'GPT Image 2 Edit',
   [GPT_IMAGE_2_UGC_KEYFRAME_WORKFLOW_ID]: 'GPT Image 2 UGC Keyframes',
@@ -552,6 +589,14 @@ const WORKFLOW_HARDWARE = Object.freeze({
     runtime: 'cloud',
   },
   'grok-text-to-image': {
+    tierId: 'cloud',
+    runtime: 'cloud',
+  },
+  'grok-image-quality': {
+    tierId: 'cloud',
+    runtime: 'cloud',
+  },
+  'seedream-5-lite-image-edit': {
     tierId: 'cloud',
     runtime: 'cloud',
   },

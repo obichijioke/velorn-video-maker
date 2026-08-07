@@ -77,6 +77,7 @@ const WORKFLOW_MODIFIERS = Object.freeze({
   'nano-banana-2': modifyNanoBanana2Workflow,
   'nano-banana-pro': modifyNanoBanana2Workflow,
   'grok-text-to-image': modifyGrokTextToImageWorkflow,
+  'grok-image-quality': modifyGrokTextToImageWorkflow,
   'seedream-5-lite-image-edit': modifySeedream5LiteImageEditWorkflow,
   'music-gen': modifyMusicWorkflow,
   'google-gemini-flash-lite': modifyGeminiPromptWorkflow,
@@ -1131,11 +1132,16 @@ async function configureWorkflow(workflowId, workflowJson, context) {
         filenamePrefix: context.outputPrefix || 'image/flow_ai_nano_banana',
       })
     case 'grok-text-to-image':
+    case 'grok-image-quality':
       return modifier(workflowJson, {
         prompt: context.promptText,
         seed: context.seed,
+        model: workflowId === 'grok-image-quality'
+          ? 'grok-imagine-image-quality'
+          : 'grok-imagine-image',
         width: context.width,
         height: context.height,
+        referenceImages: context.referenceFilenames,
         variantCount: context.variantCount,
         filenamePrefix: context.outputPrefix || 'image/flow_ai_grok_image',
       })

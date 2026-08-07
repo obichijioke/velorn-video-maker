@@ -1541,7 +1541,7 @@ export function modifyWAN22Workflow(workflow, options = {}) {
     height = 1424,
     frames = 81,
     fps = 16,
-    seed = Math.floor(Math.random() * 1000000000000),
+    seed = Math.floor(Math.random() * 2147483647),
     filenamePrefix = 'video/Velorn_wan',
     qualityPreset = 'balanced', // balanced | face-lock
   } = options
@@ -1684,7 +1684,7 @@ export function modifyLTX23I2VWorkflow(workflow, options = {}) {
     duration,
     frames,
     fps = 24,
-    seed = Math.floor(Math.random() * 1000000000000),
+    seed = Math.floor(Math.random() * 2147483647),
     filenamePrefix = 'video/ltx23_i2v',
   } = options
 
@@ -1703,7 +1703,7 @@ export function modifyLTX23I2VWorkflow(workflow, options = {}) {
       : 5
   }
   numericDuration = Math.max(1, Math.round(numericDuration))
-  const numericSeed = Math.round(Number(seed) || Math.floor(Math.random() * 1000000000000))
+  const numericSeed = Math.round(Number(seed) || Math.floor(Math.random() * 2147483647))
   const effectiveNegativePrompt = String(negativePrompt || '')
 
   const setInput = (nodeId, key, value) => {
@@ -1750,7 +1750,7 @@ export function modifyLTX23IA2VWorkflow(workflow, options = {}) {
     height = 720,
     duration = 9,
     fps = 24,
-    seed = Math.floor(Math.random() * 1000000000000),
+    seed = Math.floor(Math.random() * 2147483647),
     filenamePrefix = 'video/ltx23_ia2v',
   } = options
 
@@ -1759,7 +1759,7 @@ export function modifyLTX23IA2VWorkflow(workflow, options = {}) {
   const numericHeight = Math.max(256, Math.round(Number(height) || 720))
   const numericDuration = Math.max(1, Number(duration) || 9)
   const numericFps = Math.max(1, Math.round(Number(fps) || 24))
-  const numericSeed = Math.round(Number(seed) || Math.floor(Math.random() * 1000000000000))
+  const numericSeed = Math.round(Number(seed) || Math.floor(Math.random() * 2147483647))
   const effectiveNegativePrompt = String(negativePrompt || '')
 
   for (const imageNodeId of ['269', '345']) {
@@ -1838,7 +1838,7 @@ export function modifyLTX23IdLoraWorkflow(workflow, options = {}) {
     height = 1280,
     duration = 5,
     fps = 24,
-    seed = Math.floor(Math.random() * 1000000000000),
+    seed = Math.floor(Math.random() * 2147483647),
     filenamePrefix = 'video/ltx23_id_lora',
   } = options
 
@@ -1847,7 +1847,7 @@ export function modifyLTX23IdLoraWorkflow(workflow, options = {}) {
   const numericHeight = Math.max(256, Math.round(Number(height) || 1280))
   const numericDuration = Math.max(1, Number(duration) || 5)
   const numericFps = Math.max(1, Math.round(Number(fps) || 24))
-  const numericSeed = Math.round(Number(seed) || Math.floor(Math.random() * 1000000000000))
+  const numericSeed = Math.round(Number(seed) || Math.floor(Math.random() * 2147483647))
   const effectiveNegativePrompt = String(negativePrompt || '')
 
   const setInput = (nodeId, key, value) => {
@@ -1884,7 +1884,7 @@ export function modifyLTX23IdLoraWorkflow(workflow, options = {}) {
 export function modifyMultipleAnglesWorkflow(workflow, options = {}) {
   const {
     inputImage = '',      // Filename uploaded to ComfyUI
-    seed = Math.floor(Math.random() * 1000000000000),
+    seed = Math.floor(Math.random() * 2147483647),
     // Allow overriding individual angle prompts
     prompts = {},
   } = options
@@ -1965,7 +1965,7 @@ export function modifyCustomKeyframeWorkflow(workflow, options = {}) {
   const {
     prompt = '',
     inputImage = '',
-    seed = Math.floor(Math.random() * 1000000000000),
+    seed = Math.floor(Math.random() * 2147483647),
     width = null,
     height = null,
     referenceImages = [],
@@ -2027,7 +2027,7 @@ export function modifyCustomVideoWorkflow(workflow, options = {}) {
     prompt = '',
     inputImage = '',
     inputAudio = '',
-    seed = Math.floor(Math.random() * 1000000000000),
+    seed = Math.floor(Math.random() * 2147483647),
     width = null,
     height = null,
     fps = null,
@@ -2073,7 +2073,7 @@ export function modifyQwenImageEdit2509Workflow(workflow, options = {}) {
   const {
     prompt = 'edit the image',
     inputImage = '',
-    seed = Math.floor(Math.random() * 1000000000000),
+    seed = Math.floor(Math.random() * 2147483647),
     width = null,
     height = null,
     referenceImages = [],
@@ -2207,7 +2207,7 @@ export function modifyLocalApiWorkflow(workflow, options = {}) {
     height = 1024,
     duration = 5,
     fps = 24,
-    seed = Math.floor(Math.random() * 1000000000000),
+    seed = Math.floor(Math.random() * 2147483647),
     filenamePrefix = '',
   } = options
 
@@ -2335,7 +2335,7 @@ export function modifyFrameInterpolationWorkflow(workflow, options = {}) {
 export function modifyZImageTurboWorkflow(workflow, options = {}) {
   const {
     prompt = '',
-    seed = Math.floor(Math.random() * 1000000000000),
+    seed = Math.floor(Math.random() * 2147483647),
     width = 1024,
     height = 1024,
     variantCount = 1,
@@ -2368,37 +2368,88 @@ export function modifyZImageTurboWorkflow(workflow, options = {}) {
   return modified
 }
 
+// Grok Imagine image models, as exposed by GrokImageNode / GrokImageEditNode.
+// The "beta" id shipped in older bundled workflow JSON and is no longer a valid
+// combo value, so it is remapped instead of being sent through as-is.
+export const GROK_IMAGE_MODELS = Object.freeze({
+  base: 'grok-imagine-image',
+  quality: 'grok-imagine-image-quality',
+  pro: 'grok-imagine-image-pro',
+})
+const GROK_IMAGE_MODEL_VALUES = Object.freeze(Object.values(GROK_IMAGE_MODELS))
+// The pro model only accepts a single reference image; the others take three.
+const GROK_IMAGE_MAX_REFERENCES = 3
+const GROK_IMAGE_PRO_MAX_REFERENCES = 1
+
+export function resolveGrokImageModel(model = '') {
+  const normalized = String(model || '').trim()
+  if (GROK_IMAGE_MODEL_VALUES.includes(normalized)) return normalized
+  if (/quality/i.test(normalized)) return GROK_IMAGE_MODELS.quality
+  if (/pro/i.test(normalized)) return GROK_IMAGE_MODELS.pro
+  return GROK_IMAGE_MODELS.base
+}
+
 /**
- * Workflow modifier for Grok text-to-image.
- * Expects GrokImageNode + SaveImage in the workflow JSON.
+ * Workflow modifier for Grok Imagine stills.
+ *
+ * Grok splits prompt-only and reference work across two node classes, so this
+ * routes on whether any reference image was supplied:
+ * - no references -> GrokImageNode (text-to-image), as bundled.
+ * - references    -> GrokImageEditNode, which the bundled generator node is
+ *                    rewritten into, with LoadImage + chained ImageBatch feeding
+ *                    its single batched `image` input.
+ * That keeps one workflow id usable as a keyframe engine for both
+ * reference-anchored shots and reference-free b-roll.
  */
 export function modifyGrokTextToImageWorkflow(workflow, options = {}) {
   const {
     prompt = '',
-    seed = Math.floor(Math.random() * 1000000000000),
-    model = 'grok-imagine-image-beta',
+    seed = Math.floor(Math.random() * 2147483647),
+    model = GROK_IMAGE_MODELS.base,
     width = 1024,
     height = 1024,
     variantCount = 1,
     filenamePrefix = 'image/grok_text_to_image',
+    referenceImages = [],
   } = options
 
   const modified = JSON.parse(JSON.stringify(workflow))
+  const safeModel = resolveGrokImageModel(model)
+  const maxReferences = safeModel === GROK_IMAGE_MODELS.pro
+    ? GROK_IMAGE_PRO_MAX_REFERENCES
+    : GROK_IMAGE_MAX_REFERENCES
+  const validReferences = (Array.isArray(referenceImages) ? referenceImages : [])
+    .map((name) => String(name || '').trim())
+    .filter(Boolean)
+    .slice(0, maxReferences)
   const safeAspectRatio = resolveClosestAspectRatio(width, height)
   const longestEdge = Math.max(Number(width) || 0, Number(height) || 0)
   const safeResolution = longestEdge >= 1800 ? '2K' : '1K'
   const safeVariantCount = Math.max(1, Math.min(10, Math.round(Number(variantCount) || 1)))
 
+  const getUniqueNodeId = (baseId) => {
+    let nextId = baseId
+    let suffix = 1
+    while (modified[nextId]) {
+      nextId = `${baseId}_${suffix}`
+      suffix += 1
+    }
+    return nextId
+  }
+
+  let grokNode = null
+
   for (const node of Object.values(modified)) {
     if (!node?.inputs) continue
 
-    if (node.class_type === 'GrokImageNode') {
-      if ('model' in node.inputs) node.inputs.model = model
-      if ('prompt' in node.inputs) node.inputs.prompt = prompt
-      if ('seed' in node.inputs) node.inputs.seed = seed
-      if ('aspect_ratio' in node.inputs) node.inputs.aspect_ratio = safeAspectRatio
-      if ('resolution' in node.inputs) node.inputs.resolution = safeResolution
-      if ('number_of_images' in node.inputs) node.inputs.number_of_images = safeVariantCount
+    if (node.class_type === 'GrokImageNode' || node.class_type === 'GrokImageEditNode') {
+      grokNode = node
+      node.inputs.model = safeModel
+      node.inputs.prompt = prompt
+      node.inputs.seed = seed
+      node.inputs.aspect_ratio = safeAspectRatio
+      node.inputs.resolution = safeResolution
+      node.inputs.number_of_images = safeVariantCount
     }
 
     if (node.class_type === 'SaveImage' && 'filename_prefix' in node.inputs) {
@@ -2406,18 +2457,65 @@ export function modifyGrokTextToImageWorkflow(workflow, options = {}) {
     }
   }
 
+  if (!grokNode) return modified
+
+  if (validReferences.length === 0) {
+    // Prompt-only: keep the plain generator node and drop any edit-only wiring.
+    grokNode.class_type = 'GrokImageNode'
+    delete grokNode.inputs.image
+    return modified
+  }
+
+  const loadNodeIds = validReferences.map((filename, index) => {
+    const loadNodeId = getUniqueNodeId(`grok_ref_${index + 1}`)
+    modified[loadNodeId] = {
+      class_type: 'LoadImage',
+      inputs: { image: filename },
+      _meta: { title: `Load Image (Grok reference ${index + 1})` },
+    }
+    return loadNodeId
+  })
+
+  // GrokImageEditNode takes one IMAGE input, so multiple references are folded
+  // together with core ImageBatch nodes (batch(batch(a, b), c)).
+  let imageSourceId = loadNodeIds[0]
+  for (let index = 1; index < loadNodeIds.length; index += 1) {
+    const batchNodeId = getUniqueNodeId(`grok_ref_batch_${index}`)
+    modified[batchNodeId] = {
+      class_type: 'ImageBatch',
+      inputs: {
+        image1: [imageSourceId, 0],
+        image2: [loadNodeIds[index], 0],
+      },
+      _meta: { title: 'Batch reference images' },
+    }
+    imageSourceId = batchNodeId
+  }
+
+  grokNode.class_type = 'GrokImageEditNode'
+  grokNode._meta = { ...(grokNode._meta || {}), title: 'Grok Image Edit' }
+  grokNode.inputs.image = [imageSourceId, 0]
+  // The API only allows a custom aspect ratio when more than one reference is
+  // connected; a single reference must stay on "auto" or the node throws.
+  grokNode.inputs.aspect_ratio = validReferences.length > 1 ? safeAspectRatio : 'auto'
+
   return modified
 }
 
 /**
  * Workflow modifier for ByteDance Seedream 5.0 Lite image edit.
  * Expects ByteDanceSeedreamNode + SaveImage, with optional LoadImage/BatchImagesNode refs.
- * referenceImages order: [productImage?, modelImage?] from Director Mode.
+ * The node's `image` input is optional, so zero references is a valid
+ * prompt-only render rather than an error.
+ *
+ * referenceImages order: [productImage?, modelImage?] from ad Director Mode,
+ * which wants the model image first. Keyframe flows (music video, short film)
+ * pass references in priority order already and set preserveReferenceOrder.
  */
 export function modifySeedream5LiteImageEditWorkflow(workflow, options = {}) {
   const {
     prompt = '',
-    seed = Math.floor(Math.random() * 1000000000000),
+    seed = Math.floor(Math.random() * 2147483647),
     inputImage = '',
     width = 2048,
     height = 2048,
@@ -2425,22 +2523,31 @@ export function modifySeedream5LiteImageEditWorkflow(workflow, options = {}) {
     model = 'seedream 5.0 lite',
     filenamePrefix = 'image/seedream_5_lite',
     referenceImages = [],
+    preserveReferenceOrder = false,
+    // { [uploadedFilename]: { width, height } } — lets out-of-range references
+    // be padded into Seedream's aspect window instead of failing the render.
+    referenceImageSizes = null,
   } = options
 
   const modified = JSON.parse(JSON.stringify(workflow))
-  const numericWidth = Math.max(256, Math.round(Number(width) || 0))
-  const numericHeight = Math.max(256, Math.round(Number(height) || 0))
-  const sizePreset = resolveSeedreamSizePreset(numericWidth, numericHeight)
+  const sizePreset = resolveSeedreamSizePreset(width, height, model)
+  // width/height are range-validated by ComfyUI whether or not size_preset is
+  // Custom, so they always have to sit inside the node's declared bounds.
+  const numericWidth = clampSeedreamDimension(width, 2048, SEEDREAM_MAX_WIDTH)
+  const numericHeight = clampSeedreamDimension(height, 2048, SEEDREAM_MAX_HEIGHT)
   const safeVariantCount = Math.max(1, Math.min(10, Math.round(Number(variantCount) || 1)))
   const validReferences = (Array.isArray(referenceImages) ? referenceImages : [])
     .map((name) => String(name || '').trim())
     .filter(Boolean)
     .slice(0, 2)
 
-  // Director Mode passes [product, model]. Prefer model first when both exist.
+  // Ad Director Mode passes [product, model]. Prefer model first when both
+  // exist, unless the caller already ordered the references itself.
   const productReference = validReferences[0] || ''
   const modelReference = validReferences[1] || ''
-  const orderedReferenceImages = [modelReference, productReference].filter(Boolean)
+  const orderedReferenceImages = preserveReferenceOrder
+    ? validReferences
+    : [modelReference, productReference].filter(Boolean)
   const selectedReferenceImages = orderedReferenceImages.length > 0
     ? orderedReferenceImages
     : (inputImage ? [String(inputImage).trim()] : [])
@@ -2492,7 +2599,26 @@ export function modifySeedream5LiteImageEditWorkflow(workflow, options = {}) {
       inputs: { image: filename },
       _meta: { title: `Load Image (Seedream ref ${index + 1})` },
     }
-    return loadNodeId
+    // References outside Seedream's 1:3..3:1 window are letterboxed into it.
+    // Velorn's multi-angle character sheets are ~3.6:1 and would otherwise be
+    // rejected outright; padding keeps every angle intact.
+    const size = referenceImageSizes?.[filename]
+    const padding = size ? resolveSeedreamReferencePadding(size.width, size.height) : null
+    if (!padding) return loadNodeId
+    const padNodeId = getUniqueNodeId(`seedream_ref_${index + 1}_pad`)
+    modified[padNodeId] = {
+      class_type: 'ImagePadForOutpaint',
+      inputs: {
+        image: [loadNodeId, 0],
+        left: padding.left,
+        top: padding.top,
+        right: padding.right,
+        bottom: padding.bottom,
+        feathering: 0,
+      },
+      _meta: { title: `Fit reference ${index + 1} to Seedream aspect limits` },
+    }
+    return padNodeId
   })
 
   if (loadNodeIds.length === 1) {
@@ -2519,7 +2645,7 @@ export function modifyOpenAIGPTImage2Workflow(workflow, options = {}) {
     prompt = '',
     inputImage = '',
     referenceImages = [],
-    seed = Math.floor(Math.random() * 1000000000000),
+    seed = Math.floor(Math.random() * 2147483647),
     width = 1024,
     height = 1024,
     model = 'gpt-image-2',
@@ -2675,6 +2801,15 @@ function resolveSeedanceResolution(width, height) {
   return shortSide >= 1080 ? '1080p' : '720p'
 }
 
+// The Mini and Fast Seedance variants only offer 480p/720p; the full model adds
+// 1080p and 4k. Every variant requires a 4-15s duration.
+const SEEDANCE_MIN_DURATION = 4
+const SEEDANCE_MAX_DURATION = 15
+
+function seedanceVariantAllows1080p(modelVariant = '') {
+  return !/\b(mini|fast)\b/i.test(String(modelVariant || ''))
+}
+
 function applySeedanceCommonInputs(node, {
   prompt,
   width,
@@ -2684,10 +2819,21 @@ function applySeedanceCommonInputs(node, {
   generateAudio = true,
 }) {
   if (!node?.inputs) return
+  // The selected model variant decides which resolutions are legal.
+  const modelVariant = String(node.inputs.model || '')
+  const requestedResolution = resolveSeedanceResolution(width, height)
+  const safeResolution = (requestedResolution === '1080p' && !seedanceVariantAllows1080p(modelVariant))
+    ? '720p'
+    : requestedResolution
   if ('model.prompt' in node.inputs) node.inputs['model.prompt'] = prompt
-  if ('model.resolution' in node.inputs) node.inputs['model.resolution'] = resolveSeedanceResolution(width, height)
+  if ('model.resolution' in node.inputs) node.inputs['model.resolution'] = safeResolution
   if ('model.ratio' in node.inputs) node.inputs['model.ratio'] = resolveClosestAspectRatio(width, height)
-  if ('model.duration' in node.inputs) node.inputs['model.duration'] = Math.max(1, Math.round(Number(duration) || 5))
+  if ('model.duration' in node.inputs) {
+    node.inputs['model.duration'] = Math.min(
+      SEEDANCE_MAX_DURATION,
+      Math.max(SEEDANCE_MIN_DURATION, Math.round(Number(duration) || 5))
+    )
+  }
   if ('model.generate_audio' in node.inputs) node.inputs['model.generate_audio'] = Boolean(generateAudio)
   if ('seed' in node.inputs) node.inputs.seed = seed
   if ('watermark' in node.inputs) node.inputs.watermark = false
@@ -2699,7 +2845,7 @@ export function modifySeedance2Workflow(workflow, options = {}) {
     width = 1280,
     height = 720,
     duration = 5,
-    seed = Math.floor(Math.random() * 1000000000000),
+    seed = Math.floor(Math.random() * 2147483647),
     filenamePrefix = 'video/seedance2',
     assetFilenames = {},
     generateAudio = true,
@@ -2808,7 +2954,7 @@ export function modifyMinimaxH3ReferenceWorkflow(workflow, options = {}) {
     width = 2560,
     height = 1440,
     duration = 5,
-    seed = Math.floor(Math.random() * 1000000000000),
+    seed = Math.floor(Math.random() * 2147483647),
     filenamePrefix = 'video/velorn_minimax_h3',
     assetFilenames = {},
   } = options
@@ -2852,7 +2998,7 @@ export function modifySoniloVideoToMusicWorkflow(workflow, options = {}) {
   const {
     prompt = '',
     inputVideo = '',
-    seed = Math.floor(Math.random() * 1000000000000),
+    seed = Math.floor(Math.random() * 2147483647),
     filenamePrefix = 'audio/sonilo',
   } = options
 
@@ -2885,7 +3031,7 @@ export function modifySoniloVideoToMusicWorkflow(workflow, options = {}) {
 export function modifyNanoBanana2Workflow(workflow, options = {}) {
   const {
     prompt = '',
-    seed = Math.floor(Math.random() * 1000000000000),
+    seed = Math.floor(Math.random() * 2147483647),
     model = 'Nano Banana 2 (Gemini 3.1 Flash Image)',
     width = null,
     height = null,
@@ -2992,7 +3138,7 @@ export function modifyNanoBanana2Workflow(workflow, options = {}) {
 export function modifyGeminiPromptWorkflow(workflow, options = {}) {
   const {
     prompt = '',
-    seed = Math.floor(Math.random() * 1000000000000),
+    seed = Math.floor(Math.random() * 2147483647),
     model = 'gemini-3-1-flash-lite',
     systemPrompt = null,
     inputImage = null,
@@ -3052,18 +3198,128 @@ function resolveTieredImageResolution(width, height, fallback = '1K') {
   return longestEdge >= 1800 ? '2K' : '1K'
 }
 
-function resolveSeedreamSizePreset(width, height) {
-  const w = Math.max(256, Math.round(Number(width) || 0))
-  const h = Math.max(256, Math.round(Number(height) || 0))
-  const sizePresetMap = {
-    '1280x720': '1280x720 (16:9)',
-    '1920x1080': '1920x1080 (16:9)',
-    '720x1280': '720x1280 (9:16)',
-    '1080x1920': '1080x1920 (9:16)',
-    '1024x1024': '1024x1024 (1:1)',
-    '2048x2048': '2048x2048 (1:1)',
+// ByteDanceSeedreamNode's recommended sizes. Every entry must stay a valid
+// `size_preset` combo value; the node rejects anything else outright. The
+// duplicate 1:1 presets (3072, 4096) are deliberately left out so square
+// requests land on the cheapest square option.
+const SEEDREAM_SIZE_PRESETS = Object.freeze([
+  { label: '2048x2048 (1:1)', width: 2048, height: 2048 },
+  { label: '2304x1728 (4:3)', width: 2304, height: 1728 },
+  { label: '1728x2304 (3:4)', width: 1728, height: 2304 },
+  { label: '2560x1440 (16:9)', width: 2560, height: 1440 },
+  { label: '1440x2560 (9:16)', width: 1440, height: 2560 },
+  { label: '2496x1664 (3:2)', width: 2496, height: 1664 },
+  { label: '1664x2496 (2:3)', width: 1664, height: 2496 },
+  { label: '3024x1296 (21:9)', width: 3024, height: 1296 },
+])
+const SEEDREAM_CUSTOM_SIZE_PRESET = 'Custom'
+// Custom width/height bounds declared by the node. These are validated even
+// when size_preset is not Custom, so out-of-range values fail the whole prompt.
+const SEEDREAM_MIN_DIMENSION = 1024
+const SEEDREAM_MAX_WIDTH = 6240
+const SEEDREAM_MAX_HEIGHT = 4992
+
+// Total-pixel window each model family enforces at execution time. This is a
+// separate gate from the schema's per-dimension bounds: 1920x1080 satisfies
+// every dimension rule but is only 2.07MP, which Seedream 5.0 rejects with
+// "Minimum image resolution for the selected model is 3.68MP".
+const SEEDREAM_MODEL_PIXEL_LIMITS = Object.freeze({
+  'seedream-5-0': { min: 3686400, max: 10404496 },
+  'seedream-4-5': { min: 3686400, max: 16777216 },
+  'seedream-4-0': { min: 921600, max: 16777216 },
+})
+const SEEDREAM_DEFAULT_PIXEL_LIMITS = SEEDREAM_MODEL_PIXEL_LIMITS['seedream-5-0']
+
+// Seedream rejects any reference image outside 1:3..3:1 (exclusive) with
+// "Aspect ratio `x` must be < 0.33". Velorn's own multi-angle character sheets
+// are ~3.6:1, so they trip it. Pad rather than crop, at a small safety margin
+// inside the bound, so no part of a reference sheet is lost.
+const SEEDREAM_REF_ASPECT_MIN = 1 / 3
+const SEEDREAM_REF_ASPECT_MAX = 3
+const SEEDREAM_REF_ASPECT_TARGET = 2.9
+
+export function isSeedreamReferenceAspectValid(width, height) {
+  const w = Number(width)
+  const h = Number(height)
+  if (!Number.isFinite(w) || !Number.isFinite(h) || w <= 0 || h <= 0) return true
+  const aspect = w / h
+  return aspect > SEEDREAM_REF_ASPECT_MIN && aspect < SEEDREAM_REF_ASPECT_MAX
+}
+
+const roundUpTo8 = (value) => Math.ceil(Math.max(0, value) / 8) * 8
+
+/**
+ * Padding needed to bring an out-of-range reference inside Seedream's aspect
+ * window, or null when the image is already fine.
+ */
+export function resolveSeedreamReferencePadding(width, height) {
+  const w = Math.round(Number(width) || 0)
+  const h = Math.round(Number(height) || 0)
+  if (w <= 0 || h <= 0) return null
+  if (isSeedreamReferenceAspectValid(w, h)) return null
+
+  const aspect = w / h
+  if (aspect >= SEEDREAM_REF_ASPECT_MAX) {
+    // Too wide: grow the height.
+    const extra = roundUpTo8(Math.ceil(w / SEEDREAM_REF_ASPECT_TARGET) - h)
+    const top = roundUpTo8(extra / 2)
+    return { left: 0, right: 0, top, bottom: Math.max(extra - top, 8) }
   }
-  return sizePresetMap[`${w}x${h}`] || null
+  // Too tall: grow the width.
+  const extra = roundUpTo8(Math.ceil(h * (1 / SEEDREAM_REF_ASPECT_TARGET)) - w)
+  const left = roundUpTo8(extra / 2)
+  return { top: 0, bottom: 0, left, right: Math.max(extra - left, 8) }
+}
+
+function resolveSeedreamPixelLimits(model = '') {
+  const normalized = String(model || '').trim().toLowerCase()
+  if (normalized.includes('4.5') || normalized.includes('4-5')) return SEEDREAM_MODEL_PIXEL_LIMITS['seedream-4-5']
+  if (normalized.includes('4.0') || normalized.includes('4-0')) return SEEDREAM_MODEL_PIXEL_LIMITS['seedream-4-0']
+  return SEEDREAM_DEFAULT_PIXEL_LIMITS
+}
+
+const clampSeedreamDimension = (value, fallback, max) => {
+  const numeric = Math.round(Number(value) || 0) || fallback
+  const bounded = Math.min(max, Math.max(SEEDREAM_MIN_DIMENSION, numeric))
+  return bounded % 2 === 0 ? bounded : bounded + 1
+}
+
+/**
+ * Picks the size_preset for a requested output size.
+ * A request becomes "Custom" (honoured exactly) only when it satisfies both the
+ * per-dimension bounds and the model's total-pixel window. Everything else —
+ * 720p (720px edge under the 1024 minimum), 1080p (2.07MP under the 3.68MP
+ * floor) — falls back to the closest-aspect recommended preset, all of which
+ * sit inside the window by construction.
+ */
+function resolveSeedreamSizePreset(width, height, model = '') {
+  const w = Math.round(Number(width) || 0)
+  const h = Math.round(Number(height) || 0)
+  if (!w || !h) return SEEDREAM_SIZE_PRESETS[0].label
+
+  const exact = SEEDREAM_SIZE_PRESETS.find((preset) => preset.width === w && preset.height === h)
+  if (exact) return exact.label
+
+  const pixelLimits = resolveSeedreamPixelLimits(model)
+  const pixels = w * h
+  const withinCustomBounds = (
+    w >= SEEDREAM_MIN_DIMENSION && w <= SEEDREAM_MAX_WIDTH &&
+    h >= SEEDREAM_MIN_DIMENSION && h <= SEEDREAM_MAX_HEIGHT &&
+    pixels >= pixelLimits.min && pixels <= pixelLimits.max
+  )
+  if (withinCustomBounds) return SEEDREAM_CUSTOM_SIZE_PRESET
+
+  const target = w / h
+  let best = SEEDREAM_SIZE_PRESETS[0]
+  let bestDelta = Math.abs(target - (best.width / best.height))
+  for (const preset of SEEDREAM_SIZE_PRESETS.slice(1)) {
+    const delta = Math.abs(target - (preset.width / preset.height))
+    if (delta < bestDelta) {
+      best = preset
+      bestDelta = delta
+    }
+  }
+  return best.label
 }
 
 function resolveClosestAspectRatio(width, height) {
@@ -3097,6 +3353,20 @@ function resolveClosestAspectRatio(width, height) {
  * Workflow modifier for Grok Imagine Video image-to-video.
  * Expects LoadImage + GrokVideoNode + SaveVideo in the workflow JSON.
  */
+// GrokVideoNode model ids. "grok-imagine-video-beta" shipped in older bundled
+// JSON and is no longer accepted. 1.5 is the default because it is the only
+// model that can render 1080p and the only one that takes an input image.
+export const GROK_VIDEO_MODELS = Object.freeze({
+  base: 'grok-imagine-video',
+  v15: 'grok-imagine-video-1.5',
+})
+const GROK_VIDEO_MODEL_VALUES = Object.freeze(Object.values(GROK_VIDEO_MODELS))
+
+export function resolveGrokVideoModel(model = '') {
+  const normalized = String(model || '').trim()
+  return GROK_VIDEO_MODEL_VALUES.includes(normalized) ? normalized : GROK_VIDEO_MODELS.v15
+}
+
 export function modifyGrokVideoI2VWorkflow(workflow, options = {}) {
   const {
     prompt = '',
@@ -3104,18 +3374,20 @@ export function modifyGrokVideoI2VWorkflow(workflow, options = {}) {
     width = 1280,
     height = 720,
     duration = 5,
-    seed = Math.floor(Math.random() * 1000000000000),
-    model = 'grok-imagine-video-beta',
+    seed = Math.floor(Math.random() * 2147483647),
+    model = GROK_VIDEO_MODELS.v15,
     filenamePrefix = 'video/grok_video_i2v',
   } = options
 
   const modified = JSON.parse(JSON.stringify(workflow))
   const parsedDuration = Number(duration)
   const safeDuration = Number.isFinite(parsedDuration) && parsedDuration > 0
-    ? Math.max(1, Math.round(parsedDuration))
+    ? Math.min(15, Math.max(1, Math.round(parsedDuration)))
     : 5
   const aspectRatio = resolveClosestAspectRatio(width, height)
-  const resolution = Number(height) >= 1080 ? '1080p' : '720p'
+  const safeModel = resolveGrokVideoModel(model)
+  // The node rejects 1080p on any model other than 1.5.
+  const resolution = (Number(height) >= 1080 && safeModel === GROK_VIDEO_MODELS.v15) ? '1080p' : '720p'
 
   for (const node of Object.values(modified)) {
     if (!node?.inputs) continue
@@ -3125,7 +3397,7 @@ export function modifyGrokVideoI2VWorkflow(workflow, options = {}) {
     }
 
     if (node.class_type === 'GrokVideoNode') {
-      if ('model' in node.inputs) node.inputs.model = model
+      if ('model' in node.inputs) node.inputs.model = safeModel
       if ('prompt' in node.inputs) node.inputs.prompt = prompt
       if ('resolution' in node.inputs) node.inputs.resolution = resolution
       if ('aspect_ratio' in node.inputs) node.inputs.aspect_ratio = aspectRatio
@@ -3152,7 +3424,7 @@ export function modifyViduQ2I2VWorkflow(workflow, options = {}) {
     width = 1280,
     height = 720,
     duration = 5,
-    seed = Math.floor(Math.random() * 1000000000000),
+    seed = Math.floor(Math.random() * 2147483647),
     model = 'viduq2-pro-fast',
     movementAmplitude = 'auto',
     filenamePrefix = 'video/vidu_q2_i2v',
@@ -3160,8 +3432,9 @@ export function modifyViduQ2I2VWorkflow(workflow, options = {}) {
 
   const modified = JSON.parse(JSON.stringify(workflow))
   const parsedDuration = Number(duration)
+  // Vidu Q2 accepts 1-10s; longer shot plans have to be trimmed to fit.
   const safeDuration = Number.isFinite(parsedDuration) && parsedDuration > 0
-    ? Math.max(1, Math.round(parsedDuration))
+    ? Math.min(10, Math.max(1, Math.round(parsedDuration)))
     : 5
   const resolution = Number(height) >= 1080 ? '1080p' : '720p'
 
@@ -3202,7 +3475,7 @@ export function modifyKlingO3I2VWorkflow(workflow, options = {}) {
     duration = 5,
     frames = null,
     fps = 24,
-    seed = Math.floor(Math.random() * 1000000000000),
+    seed = Math.floor(Math.random() * 2147483647),
     generateAudio = false,
     modelName = 'kling-v3-omni',
     filenamePrefix = 'video/kling_o3_i2v',
@@ -3215,9 +3488,12 @@ export function modifyKlingO3I2VWorkflow(workflow, options = {}) {
   )
     ? Number(frames) / Number(fps)
     : 5
-  const safeDuration = Number.isFinite(parsedDuration) && parsedDuration > 0
+  // Kling O3 Omni accepts 3-15s. Velorn's shortest duration preset is 2s, which
+  // the node rejects outright, so short shots are lifted to its 3s floor.
+  const requestedDuration = Number.isFinite(parsedDuration) && parsedDuration > 0
     ? parsedDuration
     : Math.max(1, Math.round(fallbackDuration))
+  const safeDuration = Math.min(15, Math.max(3, Math.round(requestedDuration)))
   const aspectRatio = resolveClosestAspectRatio(width, height)
   const resolution = Number(height) >= 1080 ? '1080p' : '720p'
 
@@ -3366,7 +3642,7 @@ export function modifyMusicVideoShotWorkflow(workflow, options = {}) {
     ? Math.round(Number(shot.seed))
     : Number.isFinite(Number(seedOverride))
       ? Math.round(Number(seedOverride))
-      : Math.floor(Math.random() * 1000000000000)
+      : Math.floor(Math.random() * 2147483647)
 
   const numericWidth = Math.max(256, Math.round(Number(width) || MUSIC_VIDEO_SHOT_DEFAULTS.width))
   const numericHeight = Math.max(256, Math.round(Number(height) || MUSIC_VIDEO_SHOT_DEFAULTS.height))

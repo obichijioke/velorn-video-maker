@@ -17,6 +17,42 @@ import { applyImportedWorkflowBindings } from './importedWorkflowBindings'
 import { enqueuePlaybackTranscode } from './playbackCache'
 import { enqueueProxyTranscode, isProxyPlaybackEnabled } from './proxyCache'
 
+/**
+ * Real pixel dimensions of an image File, measured from the bytes.
+ * Generated assets don't persist width/height, so cloud workflows that
+ * constrain reference aspect ratio cannot rely on asset metadata.
+ * Returns null if the file cannot be decoded.
+ */
+async function measureImageFileDimensions(file) {
+  if (!file) return null
+  if (typeof createImageBitmap === 'function') {
+    try {
+      const bitmap = await createImageBitmap(file)
+      const size = { width: bitmap.width, height: bitmap.height }
+      if (typeof bitmap.close === 'function') bitmap.close()
+      if (size.width > 0 && size.height > 0) return size
+    } catch (_) {
+      // fall through to the <img> path
+    }
+  }
+  if (typeof Image !== 'function' || typeof URL?.createObjectURL !== 'function') return null
+  return new Promise((resolve) => {
+    const url = URL.createObjectURL(file)
+    const image = new Image()
+    image.onload = () => {
+      URL.revokeObjectURL(url)
+      const width = image.naturalWidth || image.width || 0
+      const height = image.naturalHeight || image.height || 0
+      resolve(width > 0 && height > 0 ? { width, height } : null)
+    }
+    image.onerror = () => {
+      URL.revokeObjectURL(url)
+      resolve(null)
+    }
+    image.src = url
+  })
+}
+
 export function createGenerationJobRunner(getCtx) {
   // Poll for result
   const pollForResult = async (promptId, wfId, onProgress, expectedOutputPrefix = '') => {
@@ -844,6 +880,19 @@ export function createGenerationJobRunner(getCtx) {
       let uploadedFilename = null
       let uploadedVideoFilename = null
       let referenceFilenames = []
+      // Real pixel dimensions of everything uploaded as an image, keyed by the
+      // uploaded filename. Generated assets don't record width/height, so these
+      // are measured from the file itself rather than read off the asset.
+      const referenceImageSizes = {}
+      const recordUploadedImageSize = async (uploadedName, file, asset = null) => {
+        if (!uploadedName || !file) return
+        const measured = await measureImageFileDimensions(file)
+        const width = Number(measured?.width ?? asset?.settings?.width ?? asset?.width)
+        const height = Number(measured?.height ?? asset?.settings?.height ?? asset?.height)
+        if (Number.isFinite(width) && width > 0 && Number.isFinite(height) && height > 0) {
+          referenceImageSizes[uploadedName] = { width, height }
+        }
+      }
       let assetFieldFilenames = {}
       const outputToken = String(job.id || Date.now()).replace(/[^a-zA-Z0-9_-]/g, '_')
       const originProjectHandle = job?.originProject?.handle || currentProjectHandle
@@ -1083,6 +1132,9 @@ export function createGenerationJobRunner(getCtx) {
           uploadedVideoFilename = uploadResult?.name || fileToUpload.name
         } else {
           uploadedFilename = uploadResult?.name || fileToUpload.name
+          // The input image doubles as the reference for edit-style cloud
+          // workflows, so it needs its dimensions recorded too.
+          await recordUploadedImageSize(uploadedFilename, fileToUpload, null)
         }
       }
 
@@ -1163,6 +1215,8 @@ export function createGenerationJobRunner(getCtx) {
         job.workflowId === 'image-edit' ||
         job.workflowId === 'image-edit-model-product' ||
         job.workflowId === 'seedream-5-lite-image-edit' ||
+        job.workflowId === 'grok-text-to-image' ||
+        job.workflowId === 'grok-image-quality' ||
         job.workflowId === 'nano-banana-2' ||
         job.workflowId === 'nano-banana-pro' ||
         job.workflowId === CUSTOM_MUSIC_KEYFRAME_WORKFLOW_ID ||
@@ -1186,7 +1240,10 @@ export function createGenerationJobRunner(getCtx) {
               continue
             }
             const uploadResult = await comfyui.uploadFile(file)
-            referenceFilenames.push(uploadResult?.name || file.name)
+            const uploadedName = uploadResult?.name || file.name
+            referenceFilenames.push(uploadedName)
+            // Some cloud models constrain reference aspect ratio.
+            await recordUploadedImageSize(uploadedName, file, refAsset)
           } catch (_) {
             referenceFilenames.push(null)
           }
@@ -1275,6 +1332,8 @@ export function createGenerationJobRunner(getCtx) {
         modifyFrameInterpolationWorkflow,
         modifyTopazVideoUpscaleWorkflow,
         modifyGeminiPromptWorkflow,
+        GROK_IMAGE_MODELS,
+        isSeedreamReferenceAspectValid,
       } = await import('../services/comfyui')
 
       let modifiedWorkflow = null
@@ -1634,15 +1693,35 @@ export function createGenerationJobRunner(getCtx) {
           })
           break
         case 'grok-text-to-image':
+        case 'grok-image-quality': {
+          // Grok routes prompt-only shots through GrokImageNode and
+          // reference-anchored shots through GrokImageEditNode; the modifier
+          // picks the node based on whether any reference resolved.
+          const grokReferenceImages = [
+            uploadedFilename,
+            ...referenceFilenames,
+          ].map((name) => String(name || '').trim()).filter(Boolean)
           modifiedWorkflow = modifyGrokTextToImageWorkflow(workflowJson, {
             prompt: job.prompt,
             seed: job.seed,
+            model: job.workflowId === 'grok-image-quality'
+              ? GROK_IMAGE_MODELS.quality
+              : GROK_IMAGE_MODELS.base,
             width: job.resolution?.width,
             height: job.resolution?.height,
+            referenceImages: grokReferenceImages,
             filenamePrefix: peopleWizardImagePrefix || outputPrefix || 'image/grok_text_to_image',
           })
           break
+        }
         case 'seedream-5-lite-image-edit':
+          for (const [name, size] of Object.entries(referenceImageSizes)) {
+            if (isSeedreamReferenceAspectValid(size.width, size.height)) continue
+            addComfyLog(
+              'warning',
+              `Reference ${name} is ${size.width}x${size.height}, outside Seedream's 1:3-3:1 limit. It will be padded to fit rather than rejected.`
+            )
+          }
           modifiedWorkflow = modifySeedream5LiteImageEditWorkflow(workflowJson, {
             prompt: job.prompt,
             seed: job.seed,
@@ -1650,6 +1729,11 @@ export function createGenerationJobRunner(getCtx) {
             width: job.resolution?.width,
             height: job.resolution?.height,
             referenceImages: referenceFilenames,
+            // Every queue path fills the reference slots in priority order
+            // already (ad creators sort talent/product themselves), so the
+            // modifier's legacy [product, model] swap must not reorder them.
+            preserveReferenceOrder: true,
+            referenceImageSizes,
             filenamePrefix: peopleWizardImagePrefix || outputPrefix || 'image/seedream_5_lite',
           })
           break

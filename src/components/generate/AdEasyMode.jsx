@@ -36,6 +36,15 @@ const VIDEO_MODEL_OPTIONS = [
   { id: 'wan22-i2v', label: 'WAN 2.2', helper: 'Good alternate for product motion and physical demo shots.' },
 ]
 
+// Keyframe models that take a plain batch of reference images rather than
+// named product/talent inputs, so the component orders references by priority.
+const REFERENCE_BATCH_KEYFRAME_WORKFLOW_IDS = [
+  'nano-banana-2',
+  'seedream-5-lite-image-edit',
+  'grok-text-to-image',
+  'grok-image-quality',
+]
+
 const KEYFRAME_MODEL_OPTIONS = [
   {
     id: 'nano-banana-2',
@@ -45,6 +54,33 @@ const KEYFRAME_MODEL_OPTIONS = [
     source: 'cloud',
     tier: 'quality',
     helper: 'Current cloud keyframe route. Good for prompt-only ad storyboards and reference consistency.',
+  },
+  {
+    id: 'seedream-5-lite-image-edit',
+    workflowId: 'seedream-5-lite-image-edit',
+    label: 'Seedream 5.0 Lite',
+    runtimeLabel: 'Cloud',
+    source: 'cloud',
+    tier: 'low',
+    helper: 'Lower-cost cloud keyframes. Uses your product/talent references when set, and renders prompt-only shots without them.',
+  },
+  {
+    id: 'grok-text-to-image',
+    workflowId: 'grok-text-to-image',
+    label: 'Grok Imagine',
+    runtimeLabel: 'Cloud',
+    source: 'cloud',
+    tier: 'low',
+    helper: 'Cheapest cloud keyframes. Switches to Grok Image Edit when references are attached and stays text-to-image when they are not.',
+  },
+  {
+    id: 'grok-image-quality',
+    workflowId: 'grok-image-quality',
+    label: 'Grok Imagine Quality',
+    runtimeLabel: 'Cloud',
+    source: 'cloud',
+    tier: 'quality',
+    helper: 'Same Grok routing on the higher-fidelity quality model. Costs more credits per keyframe.',
   },
   {
     id: 'image-edit-model-product',
@@ -739,6 +775,26 @@ export default function AdEasyMode({
     !productAssetId &&
     (noVisibleTalent || !talentAssetId)
   )
+  // Batch-reference models get their references in priority order (talent first
+  // for identity, then product); named-input models keep product as the edit
+  // source with talent in the second slot.
+  const getKeyframeReferenceOverrides = () => {
+    const usesReferenceBatch = REFERENCE_BATCH_KEYFRAME_WORKFLOW_IDS.includes(selectedKeyframeWorkflow.workflowId)
+    const ids = []
+    const addId = (assetId) => {
+      const value = String(assetId || '').trim()
+      if (value && !ids.includes(value)) ids.push(value)
+    }
+
+    if (usesReferenceBatch && !noVisibleTalent) addId(talentAssetId)
+    addId(productAssetId)
+    if (!noVisibleTalent) addId(talentAssetId)
+
+    return {
+      productAssetIdOverride: ids[0] || '',
+      modelAssetIdOverride: ids[1] || '',
+    }
+  }
   const outputResolution = useMemo(
     () => resolveOutputResolution(platform, resolutionPreset),
     [platform, resolutionPreset]
@@ -908,8 +964,7 @@ export default function AdEasyMode({
         skipConfirm: true,
         allowExistingDoneKeys: true,
         sourceLabel: `Ad Easy Mode ${selectedKeyframeWorkflow.label} keyframe regeneration pass`,
-        productAssetIdOverride: productAssetId || '',
-        modelAssetIdOverride: noVisibleTalent ? '' : (talentAssetId || ''),
+        ...getKeyframeReferenceOverrides(),
         resolutionOverride: outputResolution,
         storyboardWorkflowIdOverride: selectedKeyframeWorkflow.workflowId,
       })
@@ -1595,7 +1650,7 @@ export default function AdEasyMode({
                     />
                   </label>
                   <div className="mt-3 flex flex-wrap items-center gap-2">
-                    <button type="button" disabled={isQueuingKeyframes || yoloDependencyCheckInProgress || keyframeReferenceMissing || customKeyframeNeedsSetup} onClick={() => { setKeyframeStatus(`Queued ${selectedKeyframeWorkflow.label} keyframe regeneration for Shot ${selectedShotIndex + 1}.`); void handleQueueYoloShotStoryboard(selectedShotRow.scene.id, selectedShotRow.shot.id, { resolutionOverride: outputResolution, productAssetIdOverride: productAssetId || '', modelAssetIdOverride: noVisibleTalent ? '' : (talentAssetId || ''), storyboardWorkflowIdOverride: selectedKeyframeWorkflow.workflowId }) }} className="rounded-lg bg-sf-accent px-3 py-2 text-xs text-white hover:bg-sf-accent-hover disabled:cursor-not-allowed disabled:opacity-50">Regenerate Selected Shot</button>
+                    <button type="button" disabled={isQueuingKeyframes || yoloDependencyCheckInProgress || keyframeReferenceMissing || customKeyframeNeedsSetup} onClick={() => { setKeyframeStatus(`Queued ${selectedKeyframeWorkflow.label} keyframe regeneration for Shot ${selectedShotIndex + 1}.`); void handleQueueYoloShotStoryboard(selectedShotRow.scene.id, selectedShotRow.shot.id, { resolutionOverride: outputResolution, ...getKeyframeReferenceOverrides(), storyboardWorkflowIdOverride: selectedKeyframeWorkflow.workflowId }) }} className="rounded-lg bg-sf-accent px-3 py-2 text-xs text-white hover:bg-sf-accent-hover disabled:cursor-not-allowed disabled:opacity-50">Regenerate Selected Shot</button>
                     <button type="button" disabled={isQueuingKeyframes || yoloDependencyCheckInProgress || planShots.length === 0 || keyframeReferenceMissing || customKeyframeNeedsSetup} onClick={handleRegenerateAllKeyframes} className="rounded-lg border border-sf-dark-600 px-3 py-2 text-xs text-sf-text-secondary hover:border-sf-dark-500 hover:text-sf-text-primary disabled:cursor-not-allowed disabled:opacity-50">Regenerate All</button>
                     <button type="button" onClick={() => { setYoloTakesPerAngle(3); handleYoloShotTakesChange(selectedShotRow.scene.id, selectedShotRow.shot.id, 3); setKeyframeStatus('Variation mode set to 3 takes. Click regenerate to queue three seed variations for the selected shot.') }} className="rounded-lg border border-sf-dark-600 px-3 py-2 text-xs text-sf-text-secondary hover:border-sf-dark-500 hover:text-sf-text-primary">Make 3 Variations</button>
                     <span className="text-[10px] text-sf-text-muted">{keyframeStatus}</span>
@@ -1605,7 +1660,7 @@ export default function AdEasyMode({
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <button type="button" onClick={() => setStep('script')} className="rounded-lg border border-sf-dark-600 px-3 py-2 text-xs text-sf-text-secondary hover:border-sf-dark-500 hover:text-sf-text-primary">Back</button>
                 <div className="flex gap-2">
-                  <button type="button" disabled={yoloDependencyCheckInProgress || keyframeReferenceMissing || customKeyframeNeedsSetup} onClick={() => { setKeyframeStatus(`Queued ${selectedKeyframeWorkflow.label} keyframes for all planned shots.`); void handleQueueYoloStoryboards({ resolutionOverride: outputResolution, productAssetIdOverride: productAssetId || '', modelAssetIdOverride: noVisibleTalent ? '' : (talentAssetId || ''), storyboardWorkflowIdOverride: selectedKeyframeWorkflow.workflowId, sourceLabel: `Ad Easy Mode ${selectedKeyframeWorkflow.label} keyframe pass` }) }} className="rounded-lg border border-sf-dark-600 px-3 py-2 text-xs text-sf-text-secondary hover:border-sf-dark-500 hover:text-sf-text-primary disabled:opacity-50">Create Keyframes</button>
+                  <button type="button" disabled={yoloDependencyCheckInProgress || keyframeReferenceMissing || customKeyframeNeedsSetup} onClick={() => { setKeyframeStatus(`Queued ${selectedKeyframeWorkflow.label} keyframes for all planned shots.`); void handleQueueYoloStoryboards({ resolutionOverride: outputResolution, ...getKeyframeReferenceOverrides(), storyboardWorkflowIdOverride: selectedKeyframeWorkflow.workflowId, sourceLabel: `Ad Easy Mode ${selectedKeyframeWorkflow.label} keyframe pass` }) }} className="rounded-lg border border-sf-dark-600 px-3 py-2 text-xs text-sf-text-secondary hover:border-sf-dark-500 hover:text-sf-text-primary disabled:opacity-50">Create Keyframes</button>
                   <button type="button" disabled={yoloStoryboardReadyCount === 0} onClick={() => setStep('videos')} className="rounded-lg bg-sf-accent px-3 py-2 text-xs text-white hover:bg-sf-accent-hover disabled:cursor-not-allowed disabled:opacity-50">
                     Next: Videos + Timeline
                   </button>

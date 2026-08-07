@@ -38,6 +38,15 @@ const VIDEO_MODEL_OPTIONS = [
   { id: 'wan22-i2v', label: 'WAN 2.2', helper: 'Good alternate for product motion and physical demo shots.' },
 ]
 
+// Keyframe models that take a plain batch of reference images rather than
+// named product/talent inputs, so the component orders references by priority.
+const REFERENCE_BATCH_KEYFRAME_WORKFLOW_IDS = [
+  'nano-banana-2',
+  'seedream-5-lite-image-edit',
+  'grok-text-to-image',
+  'grok-image-quality',
+]
+
 const KEYFRAME_MODEL_OPTIONS = [
   {
     id: 'nano-banana-2',
@@ -47,6 +56,33 @@ const KEYFRAME_MODEL_OPTIONS = [
     source: 'cloud',
     tier: 'quality',
     helper: 'Current cloud keyframe route. Good for prompt-only ad storyboards and reference consistency.',
+  },
+  {
+    id: 'seedream-5-lite-image-edit',
+    workflowId: 'seedream-5-lite-image-edit',
+    label: 'Seedream 5.0 Lite',
+    runtimeLabel: 'Cloud',
+    source: 'cloud',
+    tier: 'low',
+    helper: 'Lower-cost cloud keyframes. Uses your product/talent references when set, and renders prompt-only shots without them.',
+  },
+  {
+    id: 'grok-text-to-image',
+    workflowId: 'grok-text-to-image',
+    label: 'Grok Imagine',
+    runtimeLabel: 'Cloud',
+    source: 'cloud',
+    tier: 'low',
+    helper: 'Cheapest cloud keyframes. Switches to Grok Image Edit when references are attached and stays text-to-image when they are not.',
+  },
+  {
+    id: 'grok-image-quality',
+    workflowId: 'grok-image-quality',
+    label: 'Grok Imagine Quality',
+    runtimeLabel: 'Cloud',
+    source: 'cloud',
+    tier: 'quality',
+    helper: 'Same Grok routing on the higher-fidelity quality model. Costs more credits per keyframe.',
   },
   {
     id: 'image-edit-model-product',
@@ -858,16 +894,18 @@ export default function BusinessAdCreator({
   ].filter(Boolean).join('. '))
 
   const getKeyframeReferenceOverrides = () => {
-    const isNanoKeyframe = selectedKeyframeWorkflow.workflowId === 'nano-banana-2'
+    const usesReferenceBatch = REFERENCE_BATCH_KEYFRAME_WORKFLOW_IDS.includes(selectedKeyframeWorkflow.workflowId)
     const ids = []
     const addId = (assetId) => {
       const value = String(assetId || '').trim()
       if (value && !ids.includes(value)) ids.push(value)
     }
 
+    // Business ads lead with the product, then talent. Batch-reference models
+    // can take the environment in a spare slot; the named-input models cannot.
     addId(productAssetId)
     if (!noVisibleTalent) addId(talentAssetId)
-    if (isNanoKeyframe || ids.length === 0) addId(environmentAssetId)
+    if (usesReferenceBatch || ids.length === 0) addId(environmentAssetId)
 
     return {
       productAssetIdOverride: ids[0] || '',

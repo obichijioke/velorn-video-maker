@@ -1,7 +1,7 @@
 {
   "2": {
     "inputs": {
-      "model": "grok-imagine-image-beta",
+      "model": "grok-imagine-image",
       "prompt": "Cinematic portrait of a young woman with dark hair and bangs in a vibrant, neon-lit Japanese arcade at night.",
       "aspect_ratio": "1:1",
       "number_of_images": 1,
